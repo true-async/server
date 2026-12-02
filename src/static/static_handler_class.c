@@ -19,6 +19,7 @@
 #include "main/fopen_wrappers.h" /* php_check_open_basedir_ex */
 #include "static/static_handler.h"
 #include "static/http_static_path.h"  /* HTTP_STATIC_HIDE_GLOB_MAX — the bound hide() holds */
+#include "static/http_static_safety.h" /* http_static_path_is_under */
 
 #include <stdint.h>
 #include <string.h>
@@ -108,20 +109,20 @@ static bool validate_url_prefix(const zend_string *prefix)
 	return true;
 }
 
-/* Validate root directory: absolute, exists, is a directory. The
- * canonical (realpath) form is computed at attach time, not here —
- * setter-time checks are about diagnostics, not security. */
-static zend_string *canonicalise_root_directory(const zend_string *path)
+/* Validate a directory the mount serves from — the root, or a symlink target:
+ * absolute, inside open_basedir, exists, is a directory, not a whole volume.
+ * Returns its canonical (realpath) form. `what` names it in the error. */
+static zend_string *canonicalise_directory(const zend_string *path, const char *what)
 {
 	if (ZSTR_LEN(path) == 0) {
-		zend_throw_exception(http_server_invalid_argument_exception_ce,
-							 "StaticHandler root directory must not be empty", 0);
+		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
+								"StaticHandler %s must not be empty", what);
 		return NULL;
 	}
 
 	if (!http_path_is_cwd_independent(ZSTR_VAL(path), ZSTR_LEN(path))) {
-		zend_throw_exception(http_server_invalid_argument_exception_ce,
-							 "StaticHandler root directory must be an absolute path", 0);
+		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
+								"StaticHandler %s must be an absolute path", what);
 		return NULL;
 	}
 
@@ -129,8 +130,8 @@ static zend_string *canonicalise_root_directory(const zend_string *path)
 	 * on every request, so the root is checked once, here. */
 	if (php_check_open_basedir_ex(ZSTR_VAL(path), 0) != 0) {
 		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
-								"StaticHandler root directory is outside open_basedir: %s",
-								ZSTR_VAL(path));
+								"StaticHandler %s is outside open_basedir: %s",
+								what, ZSTR_VAL(path));
 		return NULL;
 	}
 
@@ -138,14 +139,14 @@ static zend_string *canonicalise_root_directory(const zend_string *path)
 
 	if (VCWD_STAT(ZSTR_VAL(path), &sb) != 0) {
 		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
-								"StaticHandler root directory not found: %s", ZSTR_VAL(path));
+								"StaticHandler %s not found: %s", what, ZSTR_VAL(path));
 		return NULL;
 	}
 
 	if (!S_ISDIR(sb.st_mode)) {
 		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
-								"StaticHandler root directory is not a directory: %s",
-								ZSTR_VAL(path));
+								"StaticHandler %s is not a directory: %s",
+								what, ZSTR_VAL(path));
 		return NULL;
 	}
 
@@ -153,8 +154,8 @@ static zend_string *canonicalise_root_directory(const zend_string *path)
 
 	if (VCWD_REALPATH(ZSTR_VAL(path), resolved) == NULL) {
 		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
-								"StaticHandler root directory cannot be canonicalised: %s",
-								ZSTR_VAL(path));
+								"StaticHandler %s cannot be canonicalised: %s",
+								what, ZSTR_VAL(path));
 		return NULL;
 	}
 
@@ -203,11 +204,31 @@ static zend_string *canonicalise_root_directory(const zend_string *path)
 
 	if (UNEXPECTED(resolved_is_volume_root)) {
 		zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
-			"StaticHandler root directory must not be a whole volume: %s", resolved);
+			"StaticHandler %s must not be a whole volume: %s", what, resolved);
 		return NULL;
 	}
 
 	return zend_string_init(resolved, resolved_len, 0);
+}
+
+static zend_string *canonicalise_root_directory(const zend_string *path)
+{
+	return canonicalise_directory(path, "root directory");
+}
+
+static void symlink_targets_release(http_static_handler_t *mount)
+{
+	if (mount->symlink_targets == NULL) {
+		return;
+	}
+
+	for (size_t i = 0; i < mount->symlink_target_count; i++) {
+		zend_string_release(mount->symlink_targets[i]);
+	}
+
+	efree(mount->symlink_targets);
+	mount->symlink_targets = NULL;
+	mount->symlink_target_count = 0;
 }
 
 void http_static_handler_descriptor_destroy(http_static_handler_t *mount)
@@ -250,6 +271,8 @@ void http_static_handler_descriptor_destroy(http_static_handler_t *mount)
 		mount->hide_globs = NULL;
 		mount->hide_count = 0;
 	}
+
+	symlink_targets_release(mount);
 
 	if (mount->extra_headers != NULL) {
 		zend_hash_destroy(mount->extra_headers);
@@ -329,6 +352,15 @@ http_static_handler_t *http_static_handler_freeze(const http_static_handler_t *d
 		}
 
 		m->hide_count = draft->hide_count;
+	}
+
+	if (draft->symlink_target_count > 0) {
+		m->symlink_targets = pemalloc(sizeof(zend_string *) * draft->symlink_target_count, 1);
+		for (size_t i = 0; i < draft->symlink_target_count; i++) {
+			m->symlink_targets[i] = zstr_dup_persistent(draft->symlink_targets[i]);
+		}
+
+		m->symlink_target_count = draft->symlink_target_count;
 	}
 
 	if (draft->extra_headers != NULL && zend_hash_num_elements(draft->extra_headers) > 0) {
@@ -444,6 +476,16 @@ void http_static_handler_shared_release(http_static_handler_t *mount)
 		}
 
 		pefree(m->hide_globs, 1);
+	}
+
+	if (m->symlink_targets != NULL) {
+		for (size_t i = 0; i < m->symlink_target_count; i++) {
+			if (m->symlink_targets[i] != NULL) {
+				zend_string_release(m->symlink_targets[i]);
+			}
+		}
+
+		pefree(m->symlink_targets, 1);
 	}
 
 	if (m->extra_headers != NULL) {
@@ -742,6 +784,65 @@ ZEND_METHOD(TrueAsync_StaticHandler, setSymlinkPolicy)
 	}
 
 	RETURN_OBJ_COPY(Z_OBJ_P(ZEND_THIS));
+}
+
+ZEND_METHOD(TrueAsync_StaticHandler, setSymlinkTargets)
+{
+	zval *args = NULL;
+	uint32_t argc = 0;
+
+	ZEND_PARSE_PARAMETERS_START(0, -1)
+	Z_PARAM_VARIADIC('*', args, argc)
+	ZEND_PARSE_PARAMETERS_END();
+
+	http_static_handler_t *mount = Z_HTTP_STATIC_HANDLER_P(ZEND_THIS);
+
+	if (handler_check_locked(mount)) {
+		return;
+	}
+
+	/* Canonicalise them all before touching the list, so a bad one leaves it as it was. */
+	zend_string **targets = argc > 0 ? ecalloc(argc, sizeof(zend_string *)) : NULL;
+
+	for (uint32_t i = 0; i < argc; i++) {
+		if (Z_TYPE(args[i]) != IS_STRING) {
+			zend_throw_exception(http_server_invalid_argument_exception_ce,
+								 "StaticHandler symlink target must be a string", 0);
+			goto failure;
+		}
+
+		targets[i] = canonicalise_directory(Z_STR(args[i]), "symlink target");
+
+		if (targets[i] == NULL) {
+			goto failure;
+		}
+
+		/* A target holding the root would reach everything around it: a link in the
+		 * root pointing one level up would serve the application's own sources. */
+		if (mount->root_directory != NULL
+			&& http_static_path_is_under(ZSTR_VAL(mount->root_directory), ZSTR_LEN(mount->root_directory),
+										 ZSTR_VAL(targets[i]), ZSTR_LEN(targets[i]))) {
+			zend_throw_exception_ex(http_server_invalid_argument_exception_ce, 0,
+									"StaticHandler symlink target must not contain the root directory: %s",
+									ZSTR_VAL(targets[i]));
+			goto failure;
+		}
+	}
+
+	symlink_targets_release(mount);
+	mount->symlink_targets = targets;
+	mount->symlink_target_count = argc;
+
+	RETURN_OBJ_COPY(Z_OBJ_P(ZEND_THIS));
+
+failure:
+	for (uint32_t i = 0; i < argc; i++) {
+		if (targets[i] != NULL) {
+			zend_string_release(targets[i]);
+		}
+	}
+
+	efree(targets);
 }
 
 ZEND_METHOD(TrueAsync_StaticHandler, hide)
