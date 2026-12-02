@@ -1,12 +1,12 @@
 {
   "totals": {
     "lines": {
-      "total": 28072,
-      "hit": 24302
+      "total": 28127,
+      "hit": 24364
     },
     "functions": {
-      "total": 2008,
-      "hit": 1892
+      "total": 2011,
+      "hit": 1895
     }
   },
   "files": {
@@ -543,7 +543,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 563
+        "hit": 569
       },
       "functions": {
         "total": 51,
@@ -783,7 +783,7 @@
     "src/http_server_class.c": {
       "lines": {
         "total": 2913,
-        "hit": 2417
+        "hit": 2419
       },
       "functions": {
         "total": 152,
@@ -902,22 +902,22 @@
     },
     "src/static/http_static_safety.c": {
       "lines": {
-        "total": 75,
-        "hit": 58
+        "total": 80,
+        "hit": 64
       },
       "functions": {
-        "total": 5,
-        "hit": 5
+        "total": 6,
+        "hit": 6
       }
     },
     "src/static/static_handler_class.c": {
       "lines": {
-        "total": 515,
-        "hit": 500
+        "total": 565,
+        "hit": 548
       },
       "functions": {
-        "total": 33,
-        "hit": 33
+        "total": 35,
+        "hit": 35
       }
     },
     "src/uploaded_file.c": {
