@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-02
+
 ### Added
 
 - **`StaticHandler::setSymlinkTargets()` names directories outside the root that a symlink may resolve into (#459).** Laravel's `php artisan storage:link` makes `public/storage` a link to `storage/app/public`. A mount on `public/` answered every file behind it with 404 under all three symlink policies, and did so itself, even with `on_missing` set to next. Verified on 1.0.0: `/storage/a.txt` got 404 under `REJECT`, `FOLLOW` and `OWNER_MATCH` alike, while php-fpm behind nginx serves it. With the target named, the file is served: 200 under the default `REJECT`, on the inline and the engine paths alike, with the open-file cache too. Each target is checked as the root is. A directory that contains the root is refused. A link to a directory not named, or a link inside the target that points further out, still gets 404. `REJECT` still refuses a symlink as the final component.

@@ -969,6 +969,10 @@ Added by the health check of 2026-09-30 (`dev/HEALTH.md`), in this order:
 63. Release 1.0.0 (asked for by Edmond, 2026-11-23): the first stable
     release, together with php-async 1.0.0; the code is that of 0.20.0.
     Version bump, CHANGELOG section, tag `v1.0.0`.
+64. Release 1.1.0 (asked for by Edmond, 2026-12-02): adds
+    `StaticHandler::setSymlinkTargets()` (#459, PR 460), so laravel-spawn can
+    serve `storage:link` files; minor, since the setter is new API. Built with
+    php-async 1.0.1. Version bump, CHANGELOG section, IDE stubs, tag `v1.1.0`.
 52. #444 — `HttpRequest::isSecure()`: done, PR 445 (7b4c290). The TLS flag is copied onto the request beside the peer
     (H1 parser, H2 session, H3 stream); the pooled H3 handler reads the
     stream's request, and the sendfile rebuild in `http3_dispatch.c` has no
