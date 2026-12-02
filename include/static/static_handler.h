@@ -71,6 +71,11 @@ typedef struct
 	zend_string **hide_globs;
 	size_t hide_count;
 
+	/* Directories, canonical, that a symlink under the root may resolve into
+	 * besides the root itself (setSymlinkTargets). NULL + 0 = the root only. */
+	zend_string **symlink_targets;
+	size_t symlink_target_count;
+
 	/* Extra response headers (set via setHeader). HashTable<lower-name,
 	 * IS_STRING value>. NULL until the first setHeader call. */
 	HashTable *extra_headers;

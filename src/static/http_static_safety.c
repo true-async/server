@@ -181,11 +181,28 @@ static bool verify_path_owner_chain(const http_static_handler_t *mount, const ch
 	return true;
 }
 
+bool http_static_path_is_under(const char *path, size_t path_len, const char *dir, size_t dir_len)
+{
+	if (path_len < dir_len || strncmp(path, dir, dir_len) != 0) {
+		return false;
+	}
+
+	/* path == dir exactly, or path[dir_len] is a separator (subpath). Otherwise
+	 * path only happens to share a prefix (dir="/srv/foo", path="/srv/foobar/x"). */
+	const char tail = path[dir_len];
+#ifdef PHP_WIN32
+	return tail == '\0' || tail == '/' || tail == '\\';
+#else
+	return tail == '\0' || tail == '/';
+#endif
+}
+
 /* After try_open_candidate succeeds we know the FINAL component is
  * not a symlink (O_NOFOLLOW handles that). Intermediate components
  * are still followed by open(2), so a symlink at any level inside
  * the mount root could redirect us outside. realpath()-based prefix
- * verification closes that gap. The TOCTOU between realpath() and
+ * verification closes that gap; the outside it admits is the root and
+ * the symlink targets the operator named. The TOCTOU between realpath() and
  * the open we already did is acceptable — exploiting it requires
  * filesystem write access on the host. */
 bool http_static_resolved_under_root(const http_static_handler_t *mount, const char *path)
@@ -196,22 +213,24 @@ bool http_static_resolved_under_root(const http_static_handler_t *mount, const c
 		return false;
 	}
 
-	const char *root = ZSTR_VAL(mount->root_directory);
-	const size_t root_len = ZSTR_LEN(mount->root_directory);
+	const size_t canonical_len = strlen(canonical);
 
-	if (strncmp(canonical, root, root_len) != 0) {
-		return false;
+	if (http_static_path_is_under(canonical, canonical_len,
+								  ZSTR_VAL(mount->root_directory), ZSTR_LEN(mount->root_directory))) {
+		return true;
 	}
 
-	/* canonical == root exactly, or canonical[root_len] is a separator
-	 * (subpath). Otherwise canonical only happens to share a prefix
-	 * (e.g. root="/srv/foo", canonical="/srv/foobar/x"). */
-	const char tail = canonical[root_len];
-#ifdef PHP_WIN32
-	return tail == '\0' || tail == '/' || tail == '\\';
-#else
-	return tail == '\0' || tail == '/';
-#endif
+	/* A symlink under the root may resolve into a directory the operator named,
+	 * as Laravel's public/storage resolves into storage/app/public. */
+	for (size_t i = 0; i < mount->symlink_target_count; i++) {
+		const zend_string *target = mount->symlink_targets[i];
+
+		if (http_static_path_is_under(canonical, canonical_len, ZSTR_VAL(target), ZSTR_LEN(target))) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /* Try open + fstat. On a non-regular file, surface ENOENT so the

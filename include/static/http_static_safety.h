@@ -32,7 +32,13 @@
 
 bool http_static_symlink_policy_admits(const http_static_handler_t *mount, const char *fs_path);
 
+/* True when the canonical `path` resolves under the mount root or under one of
+ * its symlink targets (setSymlinkTargets). */
 bool http_static_resolved_under_root(const http_static_handler_t *mount, const char *path);
+
+/* True when `path` is `dir` itself or lies under it: `dir` is a prefix of `path`
+ * that ends at a separator. Both are canonical; no filesystem access. */
+bool http_static_path_is_under(const char *path, size_t path_len, const char *dir, size_t dir_len);
 
 bool http_static_try_open_candidate(const http_static_handler_t *mount, const char *path,
 									int *out_fd, zend_stat_t *st);

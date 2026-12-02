@@ -33,6 +33,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_TrueAsync_StaticHandler_se
 	ZEND_ARG_OBJ_INFO(0, policy, TrueAsync\\StaticSymlinks, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_TrueAsync_StaticHandler_setSymlinkTargets, 0, 0, IS_STATIC, 0)
+	ZEND_ARG_VARIADIC_TYPE_INFO(0, directories, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_TrueAsync_StaticHandler_hide, 0, 0, IS_STATIC, 0)
 	ZEND_ARG_VARIADIC_TYPE_INFO(0, globs, IS_STRING, 0)
 ZEND_END_ARG_INFO()
@@ -81,6 +85,7 @@ ZEND_METHOD(TrueAsync_StaticHandler, enablePrecompressed);
 ZEND_METHOD(TrueAsync_StaticHandler, disablePrecompressed);
 ZEND_METHOD(TrueAsync_StaticHandler, setDotfilePolicy);
 ZEND_METHOD(TrueAsync_StaticHandler, setSymlinkPolicy);
+ZEND_METHOD(TrueAsync_StaticHandler, setSymlinkTargets);
 ZEND_METHOD(TrueAsync_StaticHandler, hide);
 ZEND_METHOD(TrueAsync_StaticHandler, setEtagEnabled);
 ZEND_METHOD(TrueAsync_StaticHandler, setCacheControl);
@@ -103,6 +108,7 @@ static const zend_function_entry class_TrueAsync_StaticHandler_methods[] = {
 	ZEND_ME(TrueAsync_StaticHandler, disablePrecompressed,arginfo_class_TrueAsync_StaticHandler_disablePrecompressed,ZEND_ACC_PUBLIC)
 	ZEND_ME(TrueAsync_StaticHandler, setDotfilePolicy,    arginfo_class_TrueAsync_StaticHandler_setDotfilePolicy,    ZEND_ACC_PUBLIC)
 	ZEND_ME(TrueAsync_StaticHandler, setSymlinkPolicy,    arginfo_class_TrueAsync_StaticHandler_setSymlinkPolicy,    ZEND_ACC_PUBLIC)
+	ZEND_ME(TrueAsync_StaticHandler, setSymlinkTargets,   arginfo_class_TrueAsync_StaticHandler_setSymlinkTargets,   ZEND_ACC_PUBLIC)
 	ZEND_ME(TrueAsync_StaticHandler, hide,                arginfo_class_TrueAsync_StaticHandler_hide,                ZEND_ACC_PUBLIC)
 	ZEND_ME(TrueAsync_StaticHandler, setEtagEnabled,      arginfo_class_TrueAsync_StaticHandler_setEtagEnabled,      ZEND_ACC_PUBLIC)
 	ZEND_ME(TrueAsync_StaticHandler, setCacheControl,     arginfo_class_TrueAsync_StaticHandler_setCacheControl,     ZEND_ACC_PUBLIC)

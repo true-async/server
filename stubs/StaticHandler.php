@@ -44,14 +44,16 @@ enum StaticDotfiles: int
 /**
  * Symlink policy applied during path resolution.
  *
- * REJECT      (default): symlinks anywhere on the resolved path yield
- *                        404. Implemented via O_NOFOLLOW + per-segment
- *                        lstat — no symlink is ever traversed.
- * FOLLOW:                symlinks are followed normally; the post-
- *                        realpath() target must still live inside the
- *                        configured root directory.
+ * REJECT      (default): a symlink as the final component of the path
+ *                        yields 404 (O_NOFOLLOW + lstat). A directory
+ *                        symlink earlier on the path is followed.
+ * FOLLOW:                symlinks are followed normally.
  * OWNER_MATCH:           follow only if the symlink and its final
  *                        target are owned by the same uid.
+ *
+ * Under every policy the realpath of the file must lie inside the root
+ * directory or a directory named by StaticHandler::setSymlinkTargets();
+ * anything else yields 404.
  */
 enum StaticSymlinks: int
 {
@@ -144,6 +146,31 @@ final class StaticHandler
 
     /** @return static */
     public function setSymlinkPolicy(StaticSymlinks $policy): static {}
+
+    /**
+     * Directories a symlink under the root may resolve into, besides the
+     * root itself; replaces the list, and no argument clears it. For
+     * Laravel's `php artisan storage:link`, whose `public/storage` points
+     * at `storage/app/public`, outside the root:
+     *
+     *   $handler->setSymlinkTargets('/srv/app/storage/app/public');
+     *
+     * Each directory is checked as the root is — absolute, inside
+     * open_basedir, existing, a directory, not a whole volume — and
+     * canonicalised now: a target moved later takes a restart. A directory
+     * that contains the root is refused, since a link pointing upward would
+     * then serve the application around it. The symlink policy still
+     * applies: REJECT keeps refusing a symlink as the final component.
+     *
+     * The open-file cache is shared by the mounts of a server and keyed by
+     * path: within its TTL a hit is served without re-checking the target,
+     * also for another mount of the same root without this setting.
+     *
+     * @throws HttpServerInvalidArgumentException when a directory fails a
+     *         check, or the handler is already attached.
+     * @return static
+     */
+    public function setSymlinkTargets(string ...$directories): static {}
 
     /**
      * Glob patterns whose matching paths return 404 regardless of
