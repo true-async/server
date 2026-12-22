@@ -107,6 +107,15 @@ void http1_deadline_note_request_bytes(http_connection_t *conn);
  * the response to this request may have begun. */
 void http1_connection_send_continue(http_connection_t *conn);
 
+/* The parser has reached the end of a message. True when that was the rest of a
+ * request answered already: no handler is behind it, the connection waits for
+ * the next request, and bytes left in read_buffer have to be fed. */
+bool http1_finish_draining(http_connection_t *conn);
+
+/* The rest of an answered request cannot be parsed. True when it was one; the
+ * caller closes the connection without a response. */
+bool http1_abandon_draining(http_connection_t *conn);
+
 /* Nothing the connection owes the peer waits to be sent any more. */
 void http1_deadline_note_output_idle(http_connection_t *conn);
 

@@ -1205,6 +1205,34 @@ void http1_deadline_note_request_bytes(http_connection_t *conn)
     http1_deadline_start(conn, conn->read_timeout_ms);
 }
 
+bool http1_finish_draining(http_connection_t *conn)
+{
+    if (EXPECTED(!conn->request_draining)) {
+        return false;
+    }
+
+    conn->request_draining = false;
+    http_parser_clear_request(conn->parser);
+    conn->awaiting_request = true;
+    http1_deadline_start(conn, conn->keepalive_timeout_ms);
+
+    return true;
+}
+
+bool http1_abandon_draining(http_connection_t *conn)
+{
+    if (EXPECTED(!conn->request_draining)) {
+        return false;
+    }
+
+    conn->parse_error_handled = 1;
+    conn->keep_alive = false;
+    /* The answer may still be unread. */
+    http_connection_linger_begin(conn);
+
+    return true;
+}
+
 void http1_deadline_note_output_idle(http_connection_t *conn)
 {
     if (conn->deferred_deadline_ms > 0) {
@@ -1311,7 +1339,7 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
             return false;
         }
 
-        if (conn->parser != NULL) {
+        if (conn->parser != NULL && !http1_abandon_draining(conn)) {
             (void)http_connection_emit_parse_error(conn, conn->parser);
         }
         *should_destroy_out = true;
@@ -1336,6 +1364,11 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
      * read callback buffers further bytes without parsing — handler
      * dispose drains the pipelined tail before clearing the flag. */
     if (conn->parser && http_parser_is_complete(conn->parser)) {
+        if (http1_finish_draining(conn)) {
+            return conn->read_buffer_len == 0
+                || http_connection_handle_read_completion(conn, should_destroy_out);
+        }
+
         conn->request_in_flight = true;
         return false;
     }
@@ -3876,6 +3909,15 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
      * the first one's last bytes. Read below, before ctx is freed. */
     const bool framing_lost = ctx->stream_dead || ctx->close_delimited || ctx->file_body_failed;
     const bool request_received = ctx->request == NULL || ctx->request->complete;
+
+    if (EXPECTED(request_received)) {
+        /* Freed below; the parser would still ask it whether it is complete. */
+        if (conn->parser != NULL) {
+            http_parser_clear_request(conn->parser);
+        }
+    } else {
+        conn->request_draining = should_continue;
+    }
 
     /* Tear down per-request state. Zvals + ctx are owned solely by
      * this finalize; no other path looks at them after the caller

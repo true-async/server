@@ -817,6 +817,10 @@ static int tls_feed_parser_step(http_connection_t *conn)
     }
 
     if (conn->parser && http_parser_is_complete(conn->parser)) {
+        if (http1_finish_draining(conn)) {
+            return conn->read_buffer_len == 0 ? 1 : tls_feed_parser_step(conn);
+        }
+
         return 0;
     }
 
@@ -1091,7 +1095,7 @@ static void tls_advance_state(http_connection_t *conn)
                 return;
             }
 
-            if (conn->parser != NULL) {
+            if (conn->parser != NULL && !http1_abandon_draining(conn)) {
                 (void)http_connection_emit_parse_error(conn, conn->parser);
             }
 

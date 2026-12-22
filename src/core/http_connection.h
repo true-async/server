@@ -331,6 +331,10 @@ struct _http_connection_t {
      * been seen. The first one ends the keep-alive wait and starts the read
      * timeout, once per request: the bytes after it buy no more time. */
     unsigned                 awaiting_request : 1;
+    /* HTTP/1: the request is answered, but its streamed body is still arriving.
+     * The rest is parsed and dropped to find the next request, and no response
+     * may be written for what goes wrong in it. */
+    unsigned                 request_draining : 1;
     /* Set around the submit of a slice: a refused one calls the completion
      * from inside the submit. */
     unsigned                 out_slice_submitting : 1;

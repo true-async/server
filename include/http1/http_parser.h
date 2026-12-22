@@ -170,11 +170,10 @@ struct http_request_t {
      * call http_request_addref. Each holder releases via
      * http_request_destroy; last release actually frees.
      *
-     * H1 doesn't need addref — dispatch fires at message_complete, by
-     * which time the body is already finalized and the parser has no
-     * more writes to perform on the request. Initial 1 = the original
-     * single owner; release brings it to 0 and frees, same observable
-     * behavior as the pre-refcount API. */
+     * H1 needs it only for a streamed body, where dispatch fires at the end
+     * of the headers and the parser goes on writing: it keeps a reference
+     * until the body is over. A buffered request is dispatched complete,
+     * and the initial 1 goes with it. */
     unsigned     refcount;
 
     /* Custom release callback. NULL = legacy efree(req) at refcount=0.
@@ -403,13 +402,13 @@ typedef struct http1_parser_t {
      * before disposing. Reset by http_parser_reset_for_reuse. */
     http_parse_error_t parse_error;
 
-    bool              owns_request;          /* True while `request` is still parser-owned.
-                                              * Cleared the moment we hand the request over
-                                              * to dispatch_cb; cleanup paths only destroy
-                                              * the request if this is true. Independent of
-                                              * the req's own state — crucial because after
-                                              * handoff `request` may dangle (handler may
-                                              * have already freed it). */
+    bool              owns_request;          /* True while the parser holds a reference on
+                                              * `request`: the only one before dispatch, one
+                                              * beside the handler's while a streamed body
+                                              * arrives. Cleared when a complete request is
+                                              * handed over; cleanup paths only destroy the
+                                              * request if this is true, because `request`
+                                              * may dangle after that. */
     bool              dispatched;            /* True once dispatch_cb fired for the current
                                               * request. Set at on_headers_complete (streaming)
                                               * or on_message_complete (buffered). Prevents
@@ -441,11 +440,11 @@ int http_parser_execute(http1_parser_t *parser, const char *data, size_t len, si
 /* Get parsed request (after complete) */
 http_request_t* http_parser_get_request(const http1_parser_t *parser);
 
-/* Sever the parser's borrowed pointer to the in-flight request. The
- * dispatch path calls this when a handler coroutine fails to spawn and
- * the request struct is freed while the parser still references it
- * (on_message_complete re-reads parser->request after the streaming
- * dispatch at on_headers_complete). */
+/* Make the parser forget the request: drops the reference it holds on one whose
+ * body is still arriving, and the bare pointer to one handed over complete. The
+ * dispatch path calls this when a handler coroutine fails to spawn, and the
+ * connection once a request is answered and received, before the last owner
+ * frees it. */
 void http_parser_clear_request(http1_parser_t *parser);
 
 /* Check if request is complete */

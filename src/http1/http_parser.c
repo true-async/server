@@ -32,6 +32,7 @@
 #endif
 
 static void save_current_header(http1_parser_t *parser);
+static void parser_release_request(http1_parser_t *parser);
 static void http1_request_body_upgrade(http_request_t *req);
 
 /* Strict Content-Length parser per RFC 9110 §8.6 (Content-Length = 1*DIGIT)
@@ -89,13 +90,7 @@ static int on_message_begin(llhttp_t* llhttp_parser)
 {
     http1_parser_t *parser = (http1_parser_t*)llhttp_parser->data;
 
-    /* Reset request. owns_request==true means the previous on_headers_complete
-     * never fired (parse error) and we still own the request; destroy it.
-     * Otherwise the dispatched request may already have been freed by its
-     * handler and `parser->request` is dangling — we must not touch it. */
-    if (parser->owns_request && parser->request) {
-        http_request_destroy(parser->request);
-    }
+    parser_release_request(parser);
 
     parser->request = ecalloc(1, sizeof(http_request_t));
     parser->request->refcount = 1;
@@ -755,7 +750,9 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
      * request on a mid-stream parse error (e.g. chunked body cap hit
      * between headers-complete and message-complete). */
     if (parser->dispatch_cb != NULL && req->body_streaming) {
-        parser->owns_request = false;
+        /* The handler may answer and be gone before the body ends, and the
+         * parser writes into the request to the end: it keeps a reference. */
+        http_request_addref(req);
         parser->dispatched = true;
         parser->dispatch_cb(parser->conn, req);
     }
@@ -774,6 +771,14 @@ static int on_body(llhttp_t* llhttp_parser, const char* at, size_t length)
      * (see on_message_complete). Drop the chunk — the conn is going down. */
     if (UNEXPECTED(req == NULL)) {
         return 0;
+    }
+
+    /* The handler has answered and nobody kept the request: what is left of the
+     * body has no reader, and the limit goes on from where the queue was. */
+    if (UNEXPECTED(parser->dispatched && req->refcount == 1 && !req->body_dropped)) {
+        parser->refused_body_bytes = req->body_bytes_consumed + req->body_bytes_queued;
+        (void)http_body_stream_discard(req);
+        req->body_dropped = true;
     }
 
     /* Nothing will read it (see http1_drop_body_headers_complete): counted
@@ -939,7 +944,8 @@ static int on_message_complete(llhttp_t* llhttp_parser)
     http_request_wake_body_waiters(req);
 
     /* Hand off ownership at message-complete for every not-yet-handed
-     * path: the async dispatch_cb branch (buffered handler runs here so
+     * path (a streamed request is handed over already, and the parser lets
+     * its reference go with http_parser_clear_request): the async dispatch_cb branch (buffered handler runs here so
      * $req->getBody() is fully populated) AND the sync caller branch
      * (http_parse_request reads parser->request via
      * http_parser_get_request after execute returns; parser_pool_return
@@ -1053,7 +1059,7 @@ http_request_t* http_parser_get_request(const http1_parser_t *parser)
 
 void http_parser_clear_request(http1_parser_t *parser)
 {
-    parser->request = NULL;
+    parser_release_request(parser);
 }
 
 void http_parser_attach(http1_parser_t *parser,
@@ -1064,12 +1070,17 @@ void http_parser_attach(http1_parser_t *parser,
     parser->dispatch_cb = dispatch_cb;
 }
 
-/* Destroy the request the parser still owns — owns_request is set when a
- * parse error fires before on_headers_complete hands the request off —
- * and clear the slot. Shared by destroy and reset_for_reuse. */
+/* Let go of the request: the whole of it when a parse error came before the
+ * hand-over, the parser's reference when its body was still arriving after it,
+ * nothing for a request handed over complete. Code that kept a request whose
+ * body will not come to its end reads an error instead of waiting. */
 static void parser_release_request(http1_parser_t *parser)
 {
     if (parser->owns_request && parser->request) {
+        if (UNEXPECTED(parser->dispatched && !parser->request->complete)) {
+            http_body_stream_error(parser->request);
+        }
+
         http_request_destroy(parser->request);
     }
 

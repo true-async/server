@@ -18,6 +18,12 @@
  *   deaf      GET argv[5], nothing read for argv[4] seconds
  *   leave     GET argv[5], closed after the first bytes
  *
+ *   answered  a chunked POST of 1 MiB whose answer is read after the first piece;
+ *             the rest follows, with a GET /warm in the same write as its end.
+ *             Prints the statuses of all responses. argv[5] "PATH+leave" closes
+ *             instead of the rest, "PATH+broken" ends the body with a bad chunk,
+ *             "PATH+long" sends 4 MiB
+ *
  * upload and get follow up with a GET /warm on the same connection and report
  * its status as next=, or "closed". */
 
@@ -171,6 +177,28 @@ switch ($mode) {
         }
 
         echo $elapsed() < 10 ? sprintf('closed after %.1f', $elapsed()) : 'still open', "\n";
+        break;
+
+    case 'answered':
+        [$path, $how] = explode('+', $path) + [1 => ''];
+        $chunk = "10000\r\n" . str_repeat('a', 0x10000) . "\r\n";
+        fwrite($c, "POST $path HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n" . $chunk);
+        $statuses = [$response()[0]];
+
+        if ($how === 'leave') {
+            echo implode(' ', $statuses), "\n";
+            break;
+        }
+
+        for ($i = 1; $i < ($how === 'long' ? 64 : 16); $i++) {
+            @fwrite($c, $chunk);
+            usleep(5000);
+        }
+
+        @fwrite($c, $how === 'broken' ? "zz\r\n" : "0\r\n\r\n" . $warm);
+        $statuses[] = $response()[0];
+        $statuses[1] !== 'closed' && $statuses[] = $next();
+        echo implode(' ', $statuses), "\n";
         break;
 
     case 'stall':
