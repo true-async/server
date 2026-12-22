@@ -5,8 +5,8 @@ true_async_server
 true_async
 --FILE--
 <?php
-/* The cancellation wakes start(), and stop() comes before start() has run: the event it waited for
- * was freed already. */
+/* The cancellation wakes start(), and stop() comes before start() has run. The one of a graceful
+ * shutdown had freed the event start() waited for; the one of the coroutine is here for comparison. */
 
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;

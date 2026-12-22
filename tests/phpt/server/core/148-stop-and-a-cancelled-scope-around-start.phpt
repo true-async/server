@@ -56,7 +56,7 @@ function run(string $title, Scope $around, callable $end): void
         delay(100);
     }
 
-    $end($around, $server);
+    $end($around, $server, $start);
 
     try {
         await($start);
@@ -76,6 +76,12 @@ run('cancel() of a scope that lets start() go on, then stop()', Scope::inherit()
     $around->cancel();
     $server->stop();
 });
+
+run('cancel() of such a scope, then of start()', Scope::inherit(), static function ($around, $server, $start): void {
+    $around->cancel();
+    delay(100);
+    $start->cancel();
+});
 ?>
 --EXPECT--
 cancel()
@@ -83,5 +89,8 @@ finally
 stop(), then cancel()
 finally
 cancel() of a scope that lets start() go on, then stop()
+the request has ended by itself
+finally
+cancel() of such a scope, then of start()
 the request has ended by itself
 finally

@@ -598,8 +598,8 @@ struct http_server_object {
      * (issue #74). Belongs to one run: start() clears it with each new
      * server_scope, or a restarted server skips its drain. */
     bool                     scope_drained;
-    /* start() was woken by a cancellation of its own coroutine, not by stop(). */
-    bool                     start_cancelled;
+    /* The scope around start() was cancelled during this run, and start() with it. */
+    bool                     cancelled_with_scope;
     /* Set before a pool worker tears its clone down after a bailout: the
      * teardown then neither suspends nor calls PHP. */
     bool                     after_bailout;
@@ -2371,18 +2371,15 @@ static void http_server_drain_scope(http_server_object *server)
 
     /* An exception handler of the user may have taken the exception that cancelled the scope: the
      * server went on, and the requests since then are owed the same as without that exception. Only a
-     * request with a scope of its own can be told from the cancelled ones. When the server was ended by
-     * a cancellation of the scope around start(), there is no timeout; a scope that lets its coroutines
-     * go on (Scope::inherit()) can be cancelled without that. A graceful shutdown cancels every
+     * request with a scope of its own can be told from the cancelled ones. When a cancellation of
+     * the scope around start() has ended the server, there is no timeout. A graceful shutdown cancels every
      * coroutine itself, also when it begins during the wait. */
     const bool late_requests = ZEND_ASYNC_SCOPE_IS_CANCELLED(scope) && server->view.request_scope
         && false == ZEND_ASYNC_SCOPE_IS_CLOSED(scope) && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN;
 
     if (grace_ms > 0 && false == ZEND_ASYNC_SCOPE_IS_COMPLETED(scope)) {
         http_server_scope_await_completion(scope, co, grace_ms);
-    } else if (grace_ms > 0 && late_requests
-               && (false == server->start_cancelled || scope->parent_scope == NULL
-                   || false == ZEND_ASYNC_SCOPE_IS_CANCELLED(scope->parent_scope))) {
+    } else if (grace_ms > 0 && late_requests && false == server->cancelled_with_scope) {
         http_server_scope_await_late_requests(scope, co, grace_ms);
     }
 
@@ -4321,6 +4318,10 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
     zend_async_event_t *const wait_event = server->wait_event;
     ZEND_ASYNC_EVENT_ADD_REF(wait_event);
 
+    /* start() may run in a scope that was cancelled before it. */
+    const zend_async_scope_t *const around = coroutine->scope;
+    const bool around_was_cancelled = ZEND_ASYNC_SCOPE_IS_CANCELLED(around);
+
     /* Attach coroutine to wait event - will suspend until stop() resolves it */
     zend_async_resume_when(coroutine, server->wait_event, true,
                            zend_async_waker_callback_resolve, NULL);
@@ -4339,7 +4340,10 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
         }
         ZEND_ASYNC_SUSPEND();
         if (EG(exception)) {
-            server->start_cancelled = true;
+            /* A scope that lets its coroutines go on when it is cancelled makes them zombies: what woke
+             * a zombie is a cancellation of its own. */
+            server->cancelled_with_scope = false == around_was_cancelled && ZEND_ASYNC_SCOPE_IS_CANCELLED(around)
+                && false == ZEND_COROUTINE_IS_ZOMBIE(coroutine);
             zend_clear_exception();
         }
     } zend_catch {
@@ -4707,7 +4711,7 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
     }
 
     server->scope_drained = false;
-    server->start_cancelled = false;
+    server->cancelled_with_scope = false;
 
     /* Hard-terminate handler coroutines at shutdown instead of zombifying them:
      * clear DISPOSE_SAFELY (inherited from the main scope), else cancel() leaves
