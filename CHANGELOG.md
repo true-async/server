@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Transfer-Encoding: gzip, chunked` was accepted and the body handed to the handler still compressed.** Anything but one `chunked` is answered 400 now, as other unknown codings already were. Evidence: `h1/085`.
 - **`Expect: 100-continue` was never answered on HTTP/1**, so a client waited out its own timeout before each upload, 1 s in curl. Evidence: `h1/086`.
 - **With body streaming on, a handler that answered before the upload ended left the HTTP/1 parser writing into the freed request.** AddressSanitizer reports a use after free in `on_body` for `h1/088` and `tls/024`. The next request on the connection got a 413 it had not earned or no answer at all, and a fault in the rest of the body brought a second response after the first. The parser now keeps the request until the body is over: the rest is dropped within `setMaxBodySize()`, the requests behind it are served, and a coroutine that kept the request reads the body on, or gets an exception when the client leaves. HTTP/2 was not affected.
+- **A handler cancelled because its server was freed read the freed `HttpServerConfig` when its response was compressed**, for example in a pool worker that ended by a fatal error. AddressSanitizer reports it in `core/130` before and not after.
 
 ## [1.1.1] - 2026-12-22
 

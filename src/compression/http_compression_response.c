@@ -48,7 +48,10 @@
 
 typedef struct {
     http_request_t                   *request;       /* non-owning */
-    http_server_config_t             *cfg;           /* non-owning */
+    http_server_config_t             *cfg;           /* holds a reference: a handler
+                                                       * cancelled by the teardown of its
+                                                       * server answers after the config
+                                                       * was let go */
 
     bool                              no_compression;
     bool                              applied;        /* buffered: body already rewritten */
@@ -287,6 +290,14 @@ static inline int level_for_codec(const http_server_config_t *cfg,
 
 /* ----- attach / free / opt-out --------------------------------------- */
 
+static void compression_state_release_config(http_compression_state_t *st)
+{
+    if (st->cfg != NULL) {
+        OBJ_RELEASE(&st->cfg->std);
+        st->cfg = NULL;
+    }
+}
+
 void http_compression_attach(zend_object *response_obj,
                              http_request_t *request,
                              http_server_config_t *cfg)
@@ -303,7 +314,12 @@ void http_compression_attach(zend_object *response_obj,
     }
 
     st->request = request;
-    st->cfg     = cfg;
+
+    if (st->cfg != cfg) {
+        GC_ADDREF(&cfg->std);
+        compression_state_release_config(st);
+        st->cfg = cfg;
+    }
 }
 
 void http_compression_state_free(zend_object *response_obj)
@@ -322,6 +338,7 @@ void http_compression_state_free(zend_object *response_obj)
 
     zval_ptr_dtor(&st->rollback_vary);
     zval_ptr_dtor(&st->rollback_length);
+    compression_state_release_config(st);
     efree(st);
     http_response_set_compression_slot(response_obj, NULL);
 }
