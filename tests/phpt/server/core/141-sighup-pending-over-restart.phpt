@@ -70,6 +70,5 @@ foreach ([1, 2] as $run) {
     echo ">> run $run ended\n";
 }
 ?>
---EXPECTF--
-%A>> run 1 ended
-%A>> run 2 ended%A
+--EXPECTREGEX--
+(?!.*(?:process timed out|Termsig=)).*>> run 1 ended.*>> run 2 ended.*
