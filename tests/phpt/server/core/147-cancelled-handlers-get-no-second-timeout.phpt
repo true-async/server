@@ -34,7 +34,7 @@ function run(string $title, callable $end): void
     $server->addHttpHandler(static function ($request, $response): void {
         if ($request->getPath() === '/throw') {
             spawn(static function (): void {
-                delay(400);
+                delay(1000);
                 throw new RuntimeException('thrown during stop()');
             });
         }

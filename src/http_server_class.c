@@ -2263,8 +2263,8 @@ static bool http_server_scope_await_completion(zend_async_scope_t *scope, zend_c
     return true;
 }
 
-/* A request that runs in a scope of its own and that nothing has cancelled: the scope of a cancelled
- * one counts as done. */
+/* A request that runs in a scope of its own, and that scope has not been cancelled: a cancelled one
+ * counts as done. */
 static zend_async_scope_t *http_server_scope_live_request(const zend_async_scope_t *scope)
 {
     for (uint32_t i = 0; i < scope->scopes.length; i++) {
@@ -2369,8 +2369,9 @@ static void http_server_drain_scope(http_server_object *server)
 
     /* An exception handler of the user may have taken the exception that cancelled the scope: the
      * server went on, and the requests since then are owed the same as without that exception. Only a
-     * request with a scope of its own can be told from the cancelled ones. A graceful shutdown cancels
-     * every coroutine itself. */
+     * request with a scope of its own can be told from the cancelled ones. When the scope around start()
+     * is cancelled too, that has ended the server, and there is no timeout. A graceful shutdown cancels
+     * every coroutine itself, also when it begins during the wait. */
     const bool late_requests = ZEND_ASYNC_SCOPE_IS_CANCELLED(scope) && server->view.request_scope
         && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN;
 
@@ -2381,7 +2382,7 @@ static void http_server_drain_scope(http_server_object *server)
         http_server_scope_await_late_requests(scope, co, grace_ms);
     }
 
-    if (late_requests) {
+    if (late_requests && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN) {
         http_server_scope_cancel_late_requests(scope);
     }
 
