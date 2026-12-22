@@ -1,12 +1,12 @@
 {
   "totals": {
     "lines": {
-      "total": 28175,
-      "hit": 24429
+      "total": 28181,
+      "hit": 24436
     },
     "functions": {
-      "total": 2014,
-      "hit": 1899
+      "total": 2015,
+      "hit": 1900
     }
   },
   "files": {
@@ -323,7 +323,7 @@
     "src/core/thread_queue.cc": {
       "lines": {
         "total": 122,
-        "hit": 99
+        "hit": 98
       },
       "functions": {
         "total": 30,
@@ -543,7 +543,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 563
+        "hit": 566
       },
       "functions": {
         "total": 51,
@@ -782,12 +782,12 @@
     },
     "src/http_server_class.c": {
       "lines": {
-        "total": 2961,
-        "hit": 2490
+        "total": 2967,
+        "hit": 2495
       },
       "functions": {
-        "total": 155,
-        "hit": 148
+        "total": 156,
+        "hit": 149
       }
     },
     "src/http_server_config.c": {
