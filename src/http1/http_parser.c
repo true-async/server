@@ -269,6 +269,23 @@ static bool http1_host_value_valid(const char *v, size_t len)
     return true;
 }
 
+/* The whole field value is one token, whatever its case and the whitespace
+ * around it. */
+static bool http1_value_equals_token(const char *value, size_t value_len,
+                                     const char *token, const size_t token_len)
+{
+    while (value_len > 0 && (value[0] == ' ' || value[0] == '\t')) {
+        value++;
+        value_len--;
+    }
+
+    while (value_len > 0 && (value[value_len - 1] == ' ' || value[value_len - 1] == '\t')) {
+        value_len--;
+    }
+
+    return value_len == token_len && strncasecmp(value, token, token_len) == 0;
+}
+
 /* Helper: Save accumulated header to HashTable */
 static void save_current_header(http1_parser_t *parser)
 {
@@ -359,10 +376,18 @@ static void save_current_header(http1_parser_t *parser)
             parser->parse_error = HTTP_PARSE_ERR_MALFORMED;
             return;
         }
-        if (strncasecmp(ZSTR_VAL(value), "chunked", 7) == 0) {
-            req->chunked = true;
-            parser->te_chunked_seen = true;
+        /* Chunked, once, is the only coding the server decodes. llhttp refuses
+         * a list that does not end in it; "gzip, chunked" would hand the
+         * application a body still compressed. */
+        if (UNEXPECTED(parser->te_chunked_seen
+                       || !http1_value_equals_token(ZSTR_VAL(value), ZSTR_LEN(value),
+                                                    ZEND_STRL("chunked")))) {
+            parser->parse_error = HTTP_PARSE_ERR_MALFORMED;
+            return;
         }
+
+        req->chunked = true;
+        parser->te_chunked_seen = true;
     } else if (zend_string_equals_literal(name, "host")) {
         /* RFC 9112 §3.2 / RFC 9110 §7.2: exactly one Host, and its value
          * is host[:port] with no userinfo, path, or comma-joined list.

@@ -297,6 +297,29 @@ static void test_invalid_transfer_encoding(void **state) {
     http_parser_destroy(ctx);
 }
 
+/*
+ * Test: a coding under chunked is refused, in one field or two. The framing is
+ * sound in both, so llhttp lets them pass; the body would reach the application
+ * still encoded.
+ */
+static void test_transfer_coding_under_chunked(void **state) {
+    (void) state;
+
+    static const char *const requests[] = {
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n"
+            "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    };
+
+    for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); i++) {
+        http1_parser_t *ctx = http_parser_create(1024);
+        assert_non_null(ctx);
+        assert_int_equal(http_parser_execute(ctx, requests[i], strlen(requests[i]), NULL), -1);
+        assert_int_equal(ctx->parse_error, HTTP_PARSE_ERR_MALFORMED);
+        http_parser_destroy(ctx);
+    }
+}
+
 /* ========================================================================
  * Malformed Input Security Tests
  * ======================================================================== */
@@ -1765,6 +1788,7 @@ int main(void) {
         cmocka_unit_test(test_content_length_with_transfer_encoding),
         cmocka_unit_test(test_transfer_encoding_with_content_length),
         cmocka_unit_test(test_invalid_transfer_encoding),
+        cmocka_unit_test(test_transfer_coding_under_chunked),
 
         /* Malformed Input */
         cmocka_unit_test(test_null_byte_in_uri),
