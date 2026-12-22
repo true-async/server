@@ -11,7 +11,8 @@ if ($rc !== 0) die('skip curl CLI not available');
 --FILE--
 <?php
 /* The exception cancels every scope of the thread, that of the server included,
- * while start() is yet to drain it. AddressSanitizer sees the use after free. */
+ * while start() is yet to drain it. Without AddressSanitizer a use after free here
+ * mostly goes unseen. */
 
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
@@ -37,10 +38,12 @@ $server->addHttpHandler(static function ($request, $response): void {
     $response->setStatusCode(200)->setBody('late');
 });
 
-spawn(static function () use ($port): void {
+spawn(static function () use ($port, $server): void {
     delay(50);
     proc_open("curl -s --max-time 3 http://127.0.0.1:$port/", [1 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']], $pipes);
-    delay(3000);
+    delay(10000);
+    echo "the request has not ended the server\n";
+    $server->stop();
 });
 
 $server->start();
