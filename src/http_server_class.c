@@ -625,6 +625,7 @@ struct http_server_object {
     int                      pool_ctl_slot;      /* worker clone: its wakeup slot, -1 = none */
     bool                     pool_retire_queued; /* worker clone: retire coroutine enqueued */
     bool                     reload_in_progress; /* parent: one rotation at a time */
+    bool                     reload_retired;     /* parent: the last rotation told the workers to leave */
     void                    *pool_await_state;   /* parent: st of the active pool run */
     /* Parent: notified once the cohort has drained and the pool is down — what a
      * pool-mode stop() suspends on. Multi-subscriber. */
@@ -5348,12 +5349,47 @@ ZEND_METHOD(TrueAsync_HttpServer, stop)
 }
 /* }}} */
 
+static void http_server_retire_workers(zend_async_thread_pool_t *pool, void *arg)
+{
+    http_server_object *server = arg;
+
+    server->reload_retired = true;
+
+    /* A stop() that landed meanwhile has told them already, and its command must stand. The
+     * closed pool starts no more replacements. Parenthesised for win32_compat.h. */
+    if (UNEXPECTED(server->stopping)) {
+        (pool->close)(pool);
+        return;
+    }
+
+    pool_ctl_command(server->pool_ctl, POOL_CMD_RELOAD);
+}
+
+/* Replaces the workers. They are told to leave once the first replacement is through the
+ * bootloader; a pool without reload_ex() cannot say when that is, so there they leave first. */
+static void http_server_rotate_workers(http_server_object *server)
+{
+    zend_async_thread_pool_t *pool = server->worker_pool;
+    server->reload_retired = false;
+
+#if ZEND_ASYNC_API_VERSION_NUMBER >= ((0 << 16) | (29 << 8))
+    if (EXPECTED(pool->reload_ex != NULL)) {
+        pool->reload_ex(pool, http_server_retire_workers, server);
+        return;
+    }
+#endif
+
+    http_server_retire_workers(pool, server);
+    pool->reload(pool);
+}
+
 /* {{{ proto HttpServer::reload(): bool
- * Hot reload (issue #93), pool parent only. Publishes RELOAD on the control
+ * Hot reload (issue #93), pool parent only. Rotates the pool via ThreadPool ABI
+ * reload_ex() — replacement threads re-run the bootloader, picking up changed
+ * code. When the first of them is through it, publishes RELOAD on the control
  * channel and rings the cohort (workers self-stop: drain #74 + stop + exit to
- * the closed pool channel), rotates the pool via ThreadPool ABI reload() —
- * replacement threads re-run the bootloader, picking up changed code — then
- * resubmits one start() task per worker onto the fresh channel. Suspends until
+ * the closed pool channel); when it fails, throws and leaves the cohort as it
+ * is. Then resubmits one start() task per worker onto the fresh channel. Suspends until
  * the old cohort has fully drained. */
 ZEND_METHOD(TrueAsync_HttpServer, reload)
 {
@@ -5422,15 +5458,13 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
      * down under us. */
     st->pending += workers;
 
-    pool_ctl_command(server->pool_ctl, POOL_CMD_RELOAD);
-
     /* Rotate: suspends until every old worker exited; the engine spawns the
      * replacement threads 1:1, each re-running the bootloader. */
     volatile bool bailout = false;
     http_bailout_state_t state;
     http_bailout_state_save(&state);
     zend_try {
-        server->worker_pool->reload(server->worker_pool);
+        http_server_rotate_workers(server);
     } zend_catch {
         http_bailout_state_restore(&state);
         bailout = true;
@@ -5453,8 +5487,9 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
     }
 
     if (UNEXPECTED(EG(exception))) {
-        /* Rotation aborted (cancellation) — drop the reservation and the fresh
-         * shells; a follow-up reload() builds new ones and heals the cohort. */
+        /* The bootloader failed, and the cohort goes on, or the rotation was aborted
+         * (cancellation) — drop the reservation and the fresh shells; a follow-up
+         * reload() builds new ones and heals the cohort. */
         st->pending -= workers;
 
         for (int i = 0; i < workers; i++) {
@@ -5462,7 +5497,8 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
         }
 
         pefree(fresh, 1);
-        http_logf_info(&server->log_state, "reload.failed duration_ms=%lu",
+        http_logf_info(&server->log_state, "reload.failed workers=%s duration_ms=%lu",
+                       server->reload_retired || server->stopping ? "retired" : "kept",
                        (unsigned long)(ZEND_ASYNC_NOW() - t0));
         server->reload_in_progress = false;
         pool_notify_quiesced(server, st);
@@ -5737,7 +5773,16 @@ static void http_server_hot_reload_fire(zend_object *server_obj, const char *tri
     zval_ptr_dtor(&rv);
 
     if (EG(exception)) {
+        zend_object *const ex = EG(exception);
+        zval rv_message;
+        const zval *const message =
+            zend_read_property_ex(ex->ce, ex, ZSTR_KNOWN(ZEND_STR_MESSAGE), /*silent=*/1, &rv_message);
+
         http_logf_info(&server->log_state, "reload.trigger source=%s failed", trigger);
+        fprintf(stderr, "[true-async-server] reload failed%s: %s: %s\n",
+                server->reload_retired || server->stopping ? "" : ", the workers go on as they are",
+                ZSTR_VAL(ex->ce->name), Z_TYPE_P(message) == IS_STRING ? Z_STRVAL_P(message) : "");
+        fflush(stderr);
         zend_clear_exception();
     }
 }

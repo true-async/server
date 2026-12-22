@@ -144,6 +144,11 @@ final class HttpServerConfig
      * the calling process, which the caller has already set up, so the closure
      * is never invoked and that setup is yours to do. Pass `null` to clear.
      *
+     * On a {@see HttpServer::reload()} the first new worker runs it while all the
+     * old ones are still at work (TrueAsync ABI 0.29), and they leave only when it
+     * is through. So it must not wait for something an old worker holds until it
+     * leaves, and connections it opens are needed once more than there are workers.
+     *
      * @return static
      */
     public function setBootloader(?\Closure $bootloader): static {}
