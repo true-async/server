@@ -268,10 +268,14 @@ bool http_static_try_open_candidate(const http_static_handler_t *mount, const ch
 #ifndef PHP_WIN32
 	/* TOCTOU §13d: re-stat after open, compare dev/ino to detect swap attacks.
 	 * Skipped on Windows: MSVC stat() always returns st_dev=0, st_ino=0
-	 * so the comparison would be meaningless and could false-positive. */
+	 * so the comparison would be meaningless and could false-positive.
+	 *
+	 * A mount that follows a link opened what the link points at, so that is
+	 * what has to be compared; where the link leads is the caller's check. */
 	zend_stat_t path_st;
+	const bool follows_links = (mount->flags & HTTP_STATIC_FLAG_SYMLINKS_REJECT) == 0;
 
-	if (UNEXPECTED(lstat(path, &path_st) != 0)) {
+	if (UNEXPECTED((follows_links ? stat(path, &path_st) : lstat(path, &path_st)) != 0)) {
 		const int saved_errno = errno;
 		close(fd);
 		errno = saved_errno;
