@@ -598,6 +598,8 @@ struct http_server_object {
      * (issue #74). Belongs to one run: start() clears it with each new
      * server_scope, or a restarted server skips its drain. */
     bool                     scope_drained;
+    /* start() was woken by a cancellation of its own coroutine, not by stop(). */
+    bool                     start_cancelled;
     /* Set before a pool worker tears its clone down after a bailout: the
      * teardown then neither suspends nor calls PHP. */
     bool                     after_bailout;
@@ -2369,16 +2371,18 @@ static void http_server_drain_scope(http_server_object *server)
 
     /* An exception handler of the user may have taken the exception that cancelled the scope: the
      * server went on, and the requests since then are owed the same as without that exception. Only a
-     * request with a scope of its own can be told from the cancelled ones. When the scope around start()
-     * is cancelled too, that has ended the server, and there is no timeout. A graceful shutdown cancels
-     * every coroutine itself, also when it begins during the wait. */
+     * request with a scope of its own can be told from the cancelled ones. When the server was ended by
+     * a cancellation of the scope around start(), there is no timeout; a scope that lets its coroutines
+     * go on (Scope::inherit()) can be cancelled without that. A graceful shutdown cancels every
+     * coroutine itself, also when it begins during the wait. */
     const bool late_requests = ZEND_ASYNC_SCOPE_IS_CANCELLED(scope) && server->view.request_scope
-        && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN;
+        && false == ZEND_ASYNC_SCOPE_IS_CLOSED(scope) && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN;
 
     if (grace_ms > 0 && false == ZEND_ASYNC_SCOPE_IS_COMPLETED(scope)) {
         http_server_scope_await_completion(scope, co, grace_ms);
     } else if (grace_ms > 0 && late_requests
-               && (scope->parent_scope == NULL || false == ZEND_ASYNC_SCOPE_IS_CANCELLED(scope->parent_scope))) {
+               && (false == server->start_cancelled || scope->parent_scope == NULL
+                   || false == ZEND_ASYNC_SCOPE_IS_CANCELLED(scope->parent_scope))) {
         http_server_scope_await_late_requests(scope, co, grace_ms);
     }
 
@@ -4312,6 +4316,11 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
         return false;
     }
 
+    /* The waker gets a reference and drops it as soon as something wakes start(); this one keeps the
+     * event for a stop() that comes before start() runs again. */
+    zend_async_event_t *const wait_event = server->wait_event;
+    ZEND_ASYNC_EVENT_ADD_REF(wait_event);
+
     /* Attach coroutine to wait event - will suspend until stop() resolves it */
     zend_async_resume_when(coroutine, server->wait_event, true,
                            zend_async_waker_callback_resolve, NULL);
@@ -4330,6 +4339,7 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
         }
         ZEND_ASYNC_SUSPEND();
         if (EG(exception)) {
+            server->start_cancelled = true;
             zend_clear_exception();
         }
     } zend_catch {
@@ -4341,6 +4351,7 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
      * clone destructor must never notify an event left in an abandoned waker. */
     server->wait_event = NULL;
     zend_async_waker_clean(coroutine);
+    wait_event->dispose(wait_event);
     *bailout = bailed;
     return true;
 }
@@ -4696,6 +4707,7 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
     }
 
     server->scope_drained = false;
+    server->start_cancelled = false;
 
     /* Hard-terminate handler coroutines at shutdown instead of zombifying them:
      * clear DISPOSE_SAFELY (inherited from the main scope), else cancel() leaves
@@ -5375,9 +5387,8 @@ static void http_server_do_stop(http_server_object *server, const char *reason)
     if (worker_inbox_delivery_owner(server->worker_inbox) == NULL)
         http_log_server_stop(&server->log_state);
 
-    /* Resolve wait event to wake up start(). The event is released by the
-     * server coroutine's waker_clean on resume — do NOT dispose here, that
-     * produces a use-after-free (see server_wait_event_dispose). */
+    /* Resolve wait event to wake up start(). Not disposed here: the waker of
+     * start() and http_server_await_stop() hold it. */
     if (server->wait_event) {
         zend_async_event_t *wait = server->wait_event;
         server->wait_event = NULL;
