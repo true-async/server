@@ -301,6 +301,17 @@ bool tls_push(http_connection_t *conn, const char *data, const size_t len)
     return true;
 }
 
+bool http_connection_tls_try_push(http_connection_t *conn, const char *data, const size_t len)
+{
+    if (conn->tls_write_error
+        || (size_t)BIO_ctrl_get_write_guarantee(conn->tls_plaintext_bio) < len
+        || BIO_write(conn->tls_plaintext_bio, data, (int)len) != (int)len) {
+        return false;
+    }
+
+    return tls_drain(conn);
+}
+
 /* ========================================================================
  * Read FSM async-send path (event-loop callback context)
  *
@@ -794,6 +805,8 @@ static int tls_feed_parser_step(http_connection_t *conn)
     if (result < 0) {
         return -1;
     }
+
+    http1_connection_send_continue(conn);
 
     if (consumed < conn->read_buffer_len) {
         const size_t remaining = conn->read_buffer_len - consumed;

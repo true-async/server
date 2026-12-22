@@ -1318,6 +1318,8 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
         return false;
     }
 
+    http1_connection_send_continue(conn);
+
     /* Shift any unconsumed bytes (pipelined tail) down to the buffer
      * start so the next feed sees them at offset 0. */
     if (consumed < conn->read_buffer_len) {
@@ -2746,6 +2748,43 @@ bool http_connection_send(http_connection_t *conn, const char *data, const size_
 #endif
 
     return http_connection_send_raw(conn, data, len);
+}
+/* }}} */
+
+/* {{{ http1_connection_send_continue — contract in the internal header. */
+void http1_connection_send_continue(http_connection_t *conn)
+{
+    static const char response[] = "HTTP/1.1 100 Continue\r\n\r\n";
+    const size_t len = sizeof(response) - 1;
+
+    if (EXPECTED(conn->parser == NULL || !conn->parser->continue_expected)) {
+        return;
+    }
+
+    conn->parser->continue_expected = false;
+
+    if (UNEXPECTED(conn->retired)) {
+        return;
+    }
+
+    /* With a streamed body the request is dispatched already. Its coroutine has
+     * not run yet, so the 100 still goes first; without one a static mount is
+     * sending the file by now. */
+    if (conn->current_request != NULL && conn->current_request->coroutine == NULL) {
+        return;
+    }
+
+    /* A 100 that cannot be queued is left out: the client goes on without it. */
+#ifdef HAVE_OPENSSL
+    if (conn->tls != NULL) {
+        (void)http_connection_tls_try_push(conn, response, len);
+        return;
+    }
+#endif
+
+    char *const owned = emalloc(len);
+    memcpy(owned, response, len);
+    (void)http_connection_send_batched(conn, owned, len);
 }
 /* }}} */
 

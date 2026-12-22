@@ -395,6 +395,8 @@ typedef struct http1_parser_t {
     bool              in_header_value;       /* Currently parsing header value? */
     bool              paused;                /* llhttp is paused after on_message_complete —
                                               * next execute must call llhttp_resume first */
+    bool              continue_expected;     /* The client waits for a 100 before the body and no
+                                              * byte of the body has come. The connection sends it. */
     /* Last parser-level error. HTTP_PARSE_OK after a clean execute or
      * fresh reset; any other value means execute returned -1 and the
      * connection layer should call http_connection_emit_parse_error

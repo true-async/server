@@ -123,6 +123,7 @@ static int on_message_begin(llhttp_t* llhttp_parser)
     parser->host_seen_count = 0;
     parser->ct_seen_count = 0;
     parser->te_chunked_seen = false;
+    parser->continue_expected = false;
 
     return 0;
 }
@@ -489,6 +490,20 @@ static http_log_state_t *parser_log_state(const http1_parser_t *parser)
     return parser->conn != NULL ? parser->conn->log_state : NULL;
 }
 
+/* RFC 9110 §10.1.1: the client waits for a 100 before it sends the body. Not
+ * asked for by HTTP/1.0, and not given to a body that is over the limit. */
+static bool http1_expects_continue(const http1_parser_t *parser, const http_request_t *req)
+{
+    const zval *const expect = zend_hash_str_find(req->headers, ZEND_STRL("expect"));
+
+    return expect != NULL && Z_TYPE_P(expect) == IS_STRING
+        && req->http_minor >= 1
+        && (req->chunked
+            || (req->content_length > 0 && req->content_length <= parser->max_body_size))
+        && http1_value_equals_token(Z_STRVAL_P(expect), Z_STRLEN_P(expect),
+                                    ZEND_STRL("100-continue"));
+}
+
 static int on_headers_complete(llhttp_t* llhttp_parser)
 {
     http1_parser_t *parser = (http1_parser_t*)llhttp_parser->data;
@@ -723,6 +738,8 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
         http_request_parse_trace_context(req);
     }
 
+    parser->continue_expected = http1_expects_continue(parser, req);
+
     /* Defer dispatch to on_message_complete for buffered bodies so the
      * handler always sees the full body in $req->getBody() — TCP-level
      * fragmentation would otherwise run the handler against a partial
@@ -750,6 +767,8 @@ static int on_body(llhttp_t* llhttp_parser, const char* at, size_t length)
 {
     http1_parser_t *parser = (http1_parser_t*)llhttp_parser->data;
     http_request_t *req = parser->request;
+
+    parser->continue_expected = false;
 
     /* Dispatch failed at on_headers_complete and severed parser->request
      * (see on_message_complete). Drop the chunk — the conn is going down. */
@@ -1303,6 +1322,7 @@ void http_parser_reset_for_reuse(http1_parser_t *parser)
     /* Reset state */
     parser->in_header_value = false;
     parser->paused = false;
+    parser->continue_expected = false;
     parser->body_offset = 0;
     parser->total_headers_size = 0;
     parser->chunk_extensions_size = 0;

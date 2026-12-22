@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A static mount with `on_missing: Next` answered 400 to application URLs with an empty segment or an encoded backslash**, such as `/proxy/https://example.com/` or `/App%5CModels`. No file has such a name, so the request goes to PHP now. Traversal, NUL, malformed escapes and dotfiles under `DENY` are refused in such a path too, and a mount without `Next` answers 400 as before. Evidence: `static/029`.
 - **A symlink to a small file under `StaticSymlinks::FOLLOW` or `OWNER_MATCH` was served once and then got 404** for as long as the open-file cache held it. Evidence: `static/030`, 1 of 3 requests served before, 3 of 3 after.
 - **`Transfer-Encoding: gzip, chunked` was accepted and the body handed to the handler still compressed.** Anything but one `chunked` is answered 400 now, as other unknown codings already were. Evidence: `h1/085`.
+- **`Expect: 100-continue` was never answered on HTTP/1**, so a client waited out its own timeout before each upload, 1 s in curl. Evidence: `h1/086`.
 
 ## [1.1.1] - 2026-12-22
 
