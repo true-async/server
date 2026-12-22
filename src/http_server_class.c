@@ -660,6 +660,7 @@ struct http_server_object {
     void                    *sighup_event;        /* zend_async_signal_event_t* */
     bool                     sighup_pending;      /* a SIGHUP came that no reload has answered yet */
     bool                     hot_reload_stopping; /* orchestrators must exit */
+    uint32_t                 hot_reload_run;      /* counts start(): an orchestrator of an earlier one must exit too */
 
     /* Transit sidecar — non-NULL only in the persistent shell created by
      * transfer_obj(TRANSFER). Holds pemalloc-copied closures so the LOAD
@@ -5626,12 +5627,21 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
 
 typedef struct {
     zend_object *server_obj;   /* addref'd parent HttpServer */
+    uint32_t     run;          /* hot_reload_run it was armed in */
     zval         watcher;      /* owned Async\FileSystemWatcher */
 } hot_reload_watch_ctx_t;
 
 typedef struct {
     zend_object *server_obj;
+    uint32_t     run;          /* hot_reload_run it was armed in */
 } hot_reload_sighup_ctx_t;
+
+/* Whether an orchestrator armed in `run` is to exit. A start() that follows a stop() at once lifts
+ * hot_reload_stopping before a waiting orchestrator has seen it. */
+static inline bool hot_reload_is_over(const http_server_object *server, uint32_t run)
+{
+    return server->hot_reload_stopping || server->hot_reload_run != run;
+}
 
 static void hot_reload_watch_ctx_dispose(zend_coroutine_t *co)
 {
@@ -5759,13 +5769,13 @@ static void hot_reload_invalidate_tree(const char *dir, const HashTable *exts,
 
 /* One trigger firing: invalidate the watched trees in opcache (so replacement
  * bootloaders recompile the changed files) and rotate via HttpServer::reload(). */
-static void http_server_hot_reload_fire(zend_object *server_obj, const char *trigger)
+static void http_server_hot_reload_fire(zend_object *server_obj, uint32_t run, const char *trigger)
 {
     http_server_object *server = http_server_from_obj(server_obj);
 
     /* A rotation of another caller may have read the code before this trigger, and reload()
      * refuses a second one meanwhile. */
-    while (server->reload_in_progress && !server->hot_reload_stopping) {
+    while (server->reload_in_progress && !hot_reload_is_over(server, run)) {
         zend_coroutine_t *const co = ZEND_ASYNC_CURRENT_COROUTINE;
 
         if (UNEXPECTED(zend_async_waker_new_with_timeout(co, HOT_RELOAD_BUSY_CHECK_MS, NULL) == NULL)) {
@@ -5780,7 +5790,7 @@ static void http_server_hot_reload_fire(zend_object *server_obj, const char *tri
         }
     }
 
-    if (server->hot_reload_stopping || !server->in_pool_mode) {
+    if (hot_reload_is_over(server, run) || !server->in_pool_mode) {
         return;
     }
 
@@ -5861,11 +5871,11 @@ static void http_server_hot_reload_watch_entry(void)
             it->funcs->rewind(it);
         }
 
-        while (!EG(exception) && !server->hot_reload_stopping
+        while (!EG(exception) && !hot_reload_is_over(server, ctx->run)
                && it->funcs->valid(it) == SUCCESS) {
-            http_server_hot_reload_fire(ctx->server_obj, "watcher");
+            http_server_hot_reload_fire(ctx->server_obj, ctx->run, "watcher");
 
-            if (server->hot_reload_stopping) {
+            if (hot_reload_is_over(server, ctx->run)) {
                 break;
             }
 
@@ -5959,10 +5969,10 @@ static void http_server_hot_reload_sighup_entry(void)
     http_bailout_state_t state;
     http_bailout_state_save(&state);
     zend_try {
-        while (!server->hot_reload_stopping) {
+        while (!hot_reload_is_over(server, ctx->run)) {
             if (server->sighup_pending) {
                 server->sighup_pending = false;
-                http_server_hot_reload_fire(ctx->server_obj, "sighup");
+                http_server_hot_reload_fire(ctx->server_obj, ctx->run, "sighup");
             } else {
                 zend_async_resume_when(co, &sig->base, false, zend_async_waker_callback_resolve, NULL);
                 ZEND_ASYNC_SUSPEND();
@@ -5980,7 +5990,10 @@ static void http_server_hot_reload_sighup_entry(void)
         bailout = true;
     } zend_end_try();
 
-    server->sighup_event = NULL;
+    if (server->sighup_event == sig) {
+        server->sighup_event = NULL;
+    }
+
     sig->base.stop(&sig->base);
     sig->base.dispose(&sig->base);
 
@@ -5996,6 +6009,7 @@ static void http_server_hot_reload_up(http_server_object *server, zval *this_zv,
                                       http_server_config_t *cfg)
 {
     server->hot_reload_stopping = false;
+    server->hot_reload_run++;
 
     if (Z_TYPE(cfg->hot_reload_paths) == IS_ARRAY) {
         zend_string *cls = zend_string_init("Async\\FileSystemWatcher",
@@ -6052,6 +6066,7 @@ static void http_server_hot_reload_up(http_server_object *server, zval *this_zv,
 
             hot_reload_watch_ctx_t *wctx = emalloc(sizeof(*wctx));
             wctx->server_obj = Z_OBJ_P(this_zv);
+            wctx->run = server->hot_reload_run;
             GC_ADDREF(wctx->server_obj);
             ZVAL_COPY(&wctx->watcher, &watcher);
 
@@ -6084,6 +6099,7 @@ static void http_server_hot_reload_up(http_server_object *server, zval *this_zv,
     if (cfg->reload_on_sighup) {
         hot_reload_sighup_ctx_t *sctx = emalloc(sizeof(*sctx));
         sctx->server_obj = Z_OBJ_P(this_zv);
+        sctx->run = server->hot_reload_run;
         GC_ADDREF(sctx->server_obj);
 
         zend_coroutine_t *co = ZEND_ASYNC_NEW_COROUTINE(ZEND_ASYNC_MAIN_SCOPE);
