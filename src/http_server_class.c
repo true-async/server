@@ -5199,6 +5199,12 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
         room_hub_detach(server->topic_hub);
     }
 
+    /* The finally handlers of a scope start() was called in wait for this one to go, and the server
+     * object may live on. The connections that are left are retired: none starts a handler in it. */
+    if (server->scope_drained) {
+        http_server_release_scope(server);
+    }
+
     RETURN_TRUE;
 }
 
