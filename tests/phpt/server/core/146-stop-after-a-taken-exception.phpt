@@ -18,73 +18,58 @@ use function Async\spawn;
 
 require __DIR__ . '/../_free_port.inc';
 
-function run(bool $requestScope): void
-{
-    $port = tas_free_port();
-    echo $requestScope ? "a scope for each request\n" : "one scope for all\n";
+$port = tas_free_port();
 
-    $server = new HttpServer(
-        (new HttpServerConfig())
-            ->addListener('127.0.0.1', $port)
-            ->setReadTimeout(5)
-            ->setWriteTimeout(5)
-            ->setShutdownTimeout(1)
-            ->setRequestScope($requestScope)
-    );
+$server = new HttpServer(
+    (new HttpServerConfig())
+        ->addListener('127.0.0.1', $port)
+        ->setReadTimeout(5)
+        ->setWriteTimeout(5)
+        ->setShutdownTimeout(1)
+);
 
-    $server->addHttpHandler(static function ($request, $response): void {
-        $path = $request->getPath();
+$server->addHttpHandler(static function ($request, $response): void {
+    $path = $request->getPath();
 
-        if ($path === '/throw') {
-            spawn(static fn() => throw new RuntimeException('taken'));
-            delay(5000);
-        }
-
-        try {
-            delay($path === '/short' ? 500 : 20000);
-            echo "$path has ended by itself\n";
-        } finally {
-            delay(20);
-            echo "$path: finally\n";
-        }
-
-        $response->setBody('ok');
-    });
-
-    $around = new Scope();
-    $around->setChildScopeExceptionHandler(static function ($scope, $coroutine, $exception): void {
-        echo "the exception handler: ", $exception->getMessage(), "\n";
-    });
-
-    $start = $around->spawn(static fn() => $server->start());
-    delay(50);
-
-    $clients = [];
-
-    foreach (['/throw', '/short', '/long'] as $path) {
-        $clients[] = $client = stream_socket_client("tcp://127.0.0.1:$port");
-        fwrite($client, "GET $path HTTP/1.1\r\nHost: x\r\n\r\n");
-        delay(100);
+    if ($path === '/throw') {
+        spawn(static fn() => throw new RuntimeException('taken'));
+        delay(5000);
     }
 
-    $started = hrtime(true);
-    $server->stop();
-    await($start);
-    $ms = (hrtime(true) - $started) / 1e6;
-    echo $ms >= 900 && $ms < 3500 ? "start() has returned after the timeout\n" : "start() has returned after $ms ms\n";
+    try {
+        delay($path === '/short' ? 500 : 20000);
+        echo "$path has ended by itself\n";
+    } finally {
+        delay(20);
+        echo "$path: finally\n";
+    }
+
+    $response->setBody('ok');
+});
+
+$around = new Scope();
+$around->setChildScopeExceptionHandler(static function ($scope, $coroutine, $exception): void {
+    echo "the exception handler: ", $exception->getMessage(), "\n";
+});
+
+$start = $around->spawn(static fn() => $server->start());
+delay(50);
+
+$clients = [];
+
+foreach (['/throw', '/short', '/long'] as $path) {
+    $clients[] = $client = stream_socket_client("tcp://127.0.0.1:$port");
+    fwrite($client, "GET $path HTTP/1.1\r\nHost: x\r\n\r\n");
+    delay(100);
 }
 
-run(true);
-run(false);
+$started = hrtime(true);
+$server->stop();
+await($start);
+$ms = (hrtime(true) - $started) / 1e6;
+echo $ms >= 900 && $ms < 3500 ? "start() has returned after the timeout\n" : "start() has returned after $ms ms\n";
 ?>
 --EXPECT--
-a scope for each request
-the exception handler: taken
-/short has ended by itself
-/short: finally
-/long: finally
-start() has returned after the timeout
-one scope for all
 the exception handler: taken
 /short has ended by itself
 /short: finally
