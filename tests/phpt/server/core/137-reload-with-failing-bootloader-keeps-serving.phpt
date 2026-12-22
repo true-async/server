@@ -29,6 +29,8 @@ require __DIR__ . '/../_free_port.inc';
 $port = tas_free_port();
 $file = sys_get_temp_dir() . '/tas_bad_deploy_' . getmypid();
 $tried = $file . '.tried';
+$booted = $file . '.booted';
+file_put_contents($booted, '');
 file_put_contents($file, 'v1');
 
 $config = (new HttpServerConfig())
@@ -37,7 +39,7 @@ $config = (new HttpServerConfig())
     ->setWriteTimeout(5)
     ->setWorkers(2)
     ->enableReloadOnSignal()
-    ->setBootloader(static function () use ($file, $tried): void {
+    ->setBootloader(static function () use ($file, $tried, $booted): void {
         $code = file_get_contents($file);
 
         if ($code !== 'v1' && $code !== 'v2') {
@@ -53,6 +55,7 @@ $config = (new HttpServerConfig())
         };
 
         define('APP_VERSION', $code);
+        file_put_contents($booted, 'x', FILE_APPEND | LOCK_EX);
     });
 
 $server = new HttpServer($config);
@@ -65,7 +68,7 @@ $say = static function (string $line): void {
     echo ">> $line\n";
 };
 
-spawn(static function () use ($server, $port, $file, $tried, $say): void {
+spawn(static function () use ($server, $port, $file, $tried, $booted, $say): void {
     $get = static fn(): string => (string) shell_exec("curl -s --max-time 2 http://127.0.0.1:$port/");
     $wait = static function (string $version) use ($get): string {
         for ($i = 0; $i < 100 && ($answer = $get()) !== $version; $i++) {
@@ -74,6 +77,11 @@ spawn(static function () use ($server, $port, $file, $tried, $say): void {
 
         return $answer;
     };
+
+    // Both workers have read the file before it changes.
+    for ($i = 0; $i < 200 && strlen(file_get_contents($booted)) < 2; $i++) {
+        delay(50);
+    }
 
     $say('up: ' . $wait('v1'));
 
@@ -107,6 +115,7 @@ spawn(static function () use ($server, $port, $file, $tried, $say): void {
 
     unlink($file);
     unlink($tried);
+    unlink($booted);
     $server->stop();
 });
 
