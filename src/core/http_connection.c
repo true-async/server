@@ -405,6 +405,7 @@ void http_connection_linger_begin(http_connection_t *conn)
     conn->read_buffer_len = 0;
     conn->keep_alive = false;
     conn->linger_until_ms = ZEND_ASYNC_NOW() + HTTP_LINGER_MAX_MS;
+    conn->deferred_deadline_ms = 0;
     conn->deadline_ms = http_connection_linger_next_deadline(conn);
 
     /* The drain reads what the peer is still sending; a read paused on a full
@@ -1040,6 +1041,14 @@ static void http_write_timer_cb_fn(zend_async_event_t *event,
     async_plain_event_fire(conn->out_idle_event);
     async_plain_event_fire(conn->out_drain_event);
 
+#ifdef HAVE_OPENSSL
+    /* The ciphertext in flight sits in the session's own ring, so the destroy
+     * below waits for its completion. */
+    if (conn->tls != NULL) {
+        http_connection_tls_abandon_send(conn);
+    }
+#endif
+
     /* The close belongs to the destroy, and only there: it is the one path that
      * pairs the close with the dispose the reactor needs to free the handle. It
      * force-fails the write in flight too — closing the io marks any pending
@@ -1114,6 +1123,11 @@ static void http_write_timer_stop(http_connection_t *conn)
     conn->write_timer->stop(conn->write_timer);
 }
 
+void http_connection_stop_write_deadline(http_connection_t *conn)
+{
+    http_write_timer_stop(conn);
+}
+
 static void http_write_timer_dispose(http_connection_t *conn)
 {
     if (conn->write_timer_cb != NULL) {
@@ -1143,6 +1157,60 @@ static void http_connection_note_inbound_h2(http_connection_t *conn)
         conn->deadline_ms = ZEND_ASYNC_NOW() + conn->read_timeout_ms;
     }
 }
+
+/* {{{ HTTP/1 connection deadline.
+ *
+ * One timeout per phase, see deadline_ms. A deadline that ran while a response
+ * was leaving would end the connection under it, so the start waits for the
+ * output to run dry; what is stamped then is a whole timeout from that moment. */
+static bool out_tail_idle(const http_connection_t *conn);
+
+static bool http1_output_busy(const http_connection_t *conn)
+{
+#ifdef HAVE_OPENSSL
+    if (conn->tls != NULL) {
+        return http_connection_tls_output_busy(conn);
+    }
+#endif
+
+    return !out_tail_idle(conn);
+}
+
+static void http1_deadline_start(http_connection_t *conn, const uint32_t timeout_ms)
+{
+    const bool deferred = timeout_ms > 0 && http1_output_busy(conn);
+
+    conn->deferred_deadline_ms = deferred ? timeout_ms : 0;
+    conn->deadline_ms = (deferred || timeout_ms == 0) ? 0 : ZEND_ASYNC_NOW() + timeout_ms;
+}
+
+/* A request is being handled. Called where the handler pins the connection and
+ * nowhere earlier: until then the deadline is what ends a connection whose
+ * dispatch came to nothing. */
+static void http1_deadline_suspend(http_connection_t *conn)
+{
+    conn->awaiting_request = false;
+    conn->deferred_deadline_ms = 0;
+    conn->deadline_ms = 0;
+}
+
+void http1_deadline_note_request_bytes(http_connection_t *conn)
+{
+    if (EXPECTED(!conn->awaiting_request)) {
+        return;
+    }
+
+    conn->awaiting_request = false;
+    http1_deadline_start(conn, conn->read_timeout_ms);
+}
+
+void http1_deadline_note_output_idle(http_connection_t *conn)
+{
+    if (conn->deferred_deadline_ms > 0) {
+        http1_deadline_start(conn, conn->deferred_deadline_ms);
+    }
+}
+/* }}} */
 
 /* {{{ http_connection_handle_read_completion
  *
@@ -1180,6 +1248,8 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
      * on_headers_complete — at that point a handler coroutine is
      * enqueued. llhttp pauses at on_message_complete so any pipelined
      * bytes that follow stay in our buffer for the next request. */
+    http1_deadline_note_request_bytes(conn);
+
     size_t consumed = 0;
     const int result = conn->strategy->feed(
         conn->strategy, conn, conn->read_buffer, conn->read_buffer_len, &consumed);
@@ -2097,7 +2167,13 @@ static bool out_tail_idle(const http_connection_t *conn)
  * while the flag is still set. */
 static void out_signal_idle(http_connection_t *conn)
 {
-    if (conn->out_idle_event != NULL && out_tail_idle(conn)) {
+    if (!out_tail_idle(conn)) {
+        return;
+    }
+
+    http1_deadline_note_output_idle(conn);
+
+    if (conn->out_idle_event != NULL) {
         async_plain_event_fire(conn->out_idle_event);
     }
 }
@@ -2814,6 +2890,7 @@ static void h1_static_on_hard_zero_armed(void *user)
      * the drop in h1_static_on_static_done. Mirrors the bracket the
      * coroutine path puts around its handler invocation. */
     conn->handler_refcount++;
+    http1_deadline_suspend(conn);
     conn->state = CONN_STATE_PROCESSING;
     http_server_on_request_dispatch(conn->counters);
 }
@@ -3097,6 +3174,7 @@ static void http_connection_dispatch_request(http_connection_t *conn, http_reque
      * memory has been reused (the 065-tls-pipelining flake).
      * Decrement is at the tail of http_handler_coroutine_dispose. */
     conn->handler_refcount++;
+    http1_deadline_suspend(conn);
 
     ZEND_ASYNC_ENQUEUE_COROUTINE(coroutine);
 }
@@ -3629,6 +3707,7 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
      * last: there the peer reads to EOF, so a second response would arrive as
      * the first one's last bytes. Read below, before ctx is freed. */
     const bool framing_lost = ctx->stream_dead || ctx->close_delimited || ctx->file_body_failed;
+    const bool request_received = ctx->request == NULL || ctx->request->complete;
 
     /* Tear down per-request state. Zvals + ctx are owned solely by
      * this finalize; no other path looks at them after the caller
@@ -3658,17 +3737,22 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
         : CONN_STATE_CLOSING;
 
     /* Reset the conn deadline for the next phase. Going into keep-
-     * alive idle wait → keepalive_timeout_ms ahead. Going to close →
-     * 0 (the close path destroys this conn directly; the watchdog
-     * doesn't need to revisit). ZEND_ASYNC_NOW() reads cached loop
-     * time — no syscall on the hot path.
+     * alive idle wait → keepalive_timeout_ms once the response is out.
+     * Going to close → 0 (the close path destroys this conn directly;
+     * the watchdog doesn't need to revisit). ZEND_ASYNC_NOW() reads
+     * cached loop time — no syscall on the hot path.
+     *
+     * After an answer that came before the end of the request, the bytes
+     * that follow are the rest of its body and not the next request, so
+     * they do not end the wait.
      *
      * A lingering close is the exception: there the field already carries the
      * drain's own deadline, and the watchdog is what ends the drain, so zeroing
      * it here would close the connection the moment this response is written —
      * which is the abrupt close the drain exists to avoid. */
-    if (should_continue && conn->keepalive_timeout_ms > 0) {
-        conn->deadline_ms = ZEND_ASYNC_NOW() + conn->keepalive_timeout_ms;
+    if (should_continue) {
+        conn->awaiting_request = request_received;
+        http1_deadline_start(conn, conn->keepalive_timeout_ms);
     } else if (!conn->linger_close) {
         conn->deadline_ms = 0;
     }

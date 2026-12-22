@@ -323,6 +323,10 @@ struct _http_connection_t {
      * iterating. The destroy defers on this flag instead — see the
      * gate in http_connection_destroy and the drain in http1_feed. */
     unsigned                 in_parser_feed : 1;
+    /* HTTP/1: the last response is done and no byte of the next request has
+     * been seen. The first one ends the keep-alive wait and starts the read
+     * timeout, once per request: the bytes after it buy no more time. */
+    unsigned                 awaiting_request : 1;
 
     /* Intrusive doubly-linked node. Dual role:
      *   - while the slot is ALIVE, (next_conn, prev_conn) link into
@@ -343,8 +347,17 @@ struct _http_connection_t {
      * list and force-closes conns where ZEND_ASYNC_NOW() >= deadline_ms.
      * Source of truth is the reactor's loop->time (uv_now under libuv)
      * — a single load, no syscall, no vDSO. Tick granularity is
-     * min(read,write,keepalive)/2 with a 250 ms floor. */
+     * min(read,write,keepalive)/2 with a 250 ms floor.
+     *
+     * On HTTP/1 it is the read timeout while a request is received and the
+     * keep-alive timeout between requests. It is off while a request is
+     * handled and while its response leaves: write_timeout bounds a peer that
+     * stops reading, and a slow handler is not the peer's fault. */
     uint64_t                 deadline_ms;
+
+    /* The timeout that starts once the response still leaving is out, or 0.
+     * See http1_deadline_start. */
+    uint32_t                 deferred_deadline_ms;
 
     /* Absolute cap on the lingering close, in the same clock as deadline_ms.
      * deadline_ms is pushed forward by every chunk the drain throws away, so a
@@ -593,6 +606,9 @@ size_t http_connection_outbound_depth_bytes(const http_connection_t *conn);
  * lifetime of a whole response; a caller outside this file needs it only for a
  * queued write of its own. No-op when setWriteTimeout is 0. */
 void http_connection_arm_write_deadline(http_connection_t *conn);
+
+/* The queued write has completed and nothing follows it. */
+void http_connection_stop_write_deadline(http_connection_t *conn);
 
 /* Build and emit the RFC-compliant 4xx response for a parser failure.
  * Reads parser->parse_error, maps to status + reason, writes through

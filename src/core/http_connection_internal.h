@@ -99,6 +99,12 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
 void http_handler_coroutine_entry(void);
 void http_handler_coroutine_dispose(zend_coroutine_t *coroutine);
 
+/* Bytes for the HTTP/1 parser are about to be fed to it. */
+void http1_deadline_note_request_bytes(http_connection_t *conn);
+
+/* Nothing the connection owes the peer waits to be sent any more. */
+void http1_deadline_note_output_idle(http_connection_t *conn);
+
 #ifdef HAVE_OPENSSL
 /* ===== TLS path entry points (defined in http_connection_tls.c) ===== */
 
@@ -141,6 +147,14 @@ void http_connection_tls_close(http_connection_t *conn);
  * still owned by the in-flight uv_write and only the FSM completion
  * callback can safely free it. */
 bool http_connection_tls_fsm_send_in_flight(const http_connection_t *conn);
+
+/* True while plaintext or ciphertext of this connection has yet to leave. */
+bool http_connection_tls_output_busy(const http_connection_t *conn);
+
+/* The peer took nothing for write_timeout: fails the TLS side for every
+ * writer, wakes those parked on it, and shuts the socket down so that the
+ * write in flight completes and lets the teardown run. */
+void http_connection_tls_abandon_send(http_connection_t *conn);
 
 /* Encrypt and queue a small plaintext message from FSM (read callback)
  * context. Used by http_connection_emit_parse_error when a parse error
