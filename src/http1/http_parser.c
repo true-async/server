@@ -25,6 +25,9 @@
 #include "formats/form_content_type.h"
 #include "http_request_form.h"
 #include "core/rate_limit_php.h"
+#ifdef HAVE_HTTP_SERVER_WEBSOCKET
+# include "websocket/ws_handshake.h"
+#endif
 
 #include <string.h>
 #ifndef PHP_WIN32
@@ -624,6 +627,19 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
 
     http_request_classify_protocols(req);
 
+#ifdef HAVE_HTTP_SERVER_WEBSOCKET
+    const bool websocket_requested = ws_handshake_is_requested(req);
+#else
+    const bool websocket_requested = false;
+#endif
+
+    /* llhttp takes any Upgrade with Connection: upgrade for the end of HTTP on
+     * the connection and stops there, which would leave the next request
+     * unread. */
+    if (!websocket_requested) {
+        llhttp_parser->upgrade = 0;
+    }
+
     /* Rate limit verdict for a method static never serves, taken before the
      * body: a refused upload is read and dropped rather than buffered or
      * written to disk, and the dispatch site sends the stored 429 and counts
@@ -639,10 +655,10 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
         }
 
 #ifdef HAVE_HTTP_SERVER_WEBSOCKET
-        /* The upgrade path claims every request with an Upgrade header and
-         * answers it without the body (405, 426, 400, or a 101 whose check
-         * runs there): the body is dropped and no verdict is taken. */
-        if (zend_hash_str_exists(req->headers, "upgrade", sizeof("upgrade") - 1)) {
+        /* The upgrade path claims every request for a WebSocket and answers
+         * it without the body (405, 426, 400, or a 101 whose check runs
+         * there): the body is dropped and no verdict is taken. */
+        if (websocket_requested) {
             return http1_drop_body_headers_complete(parser, req);
         }
 #endif

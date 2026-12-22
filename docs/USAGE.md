@@ -617,10 +617,12 @@ $server->addRateLimit((new RateLimit(requests: 120, perSeconds: 60))->name('read
   against `setMaxBodySize()`, and past it the answer is 413, which is not
   counted as a refusal. A declared `Content-Length` past the limit is
   answered 413 before the verdict and spends no token. In a build with
-  WebSocket support a request carrying an `Upgrade` header takes no verdict
-  there: the upgrade path answers it (a valid upgrade is checked on that
-  path, anything else gets 405, 426 or 400 uncounted), and its body is
-  dropped unread. HTTP/2 and HTTP/3
+  WebSocket support a request for a WebSocket, that is one with
+  `Connection: upgrade` and an `Upgrade` that lists `websocket`, takes no
+  verdict there: the upgrade path answers it (a valid upgrade is checked on
+  that path, a faulty one gets 405, 426 or 400 uncounted), and its body is
+  dropped unread. Any other `Upgrade`, `h2c` say, is ignored and the request
+  judged like any other. HTTP/2 and HTTP/3
   judge a request once its body handling has started: a refused HTTP/2
   multipart upload may have parts on disk, and an HTTP/3 body is buffered,
   before the 429 is sent.

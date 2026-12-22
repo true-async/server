@@ -44,6 +44,15 @@ typedef enum {
 } ws_handshake_result_t;
 
 /*
+ * True when the request asks for a WebSocket: Upgrade lists "websocket" and
+ * Connection lists "upgrade" (RFC 6455 §4.1 steps 3 and 4). Such a request
+ * belongs to the upgrade path, whatever else is wrong with it. Any other
+ * Upgrade is an offer the server may ignore (RFC 9110 §7.8): an h2c offer, sent
+ * by default by Java's HttpClient, is answered over HTTP/1.1.
+ */
+bool ws_handshake_is_requested(const http_request_t *req);
+
+/*
  * Decide whether `req` is a valid WebSocket upgrade request per
  * RFC 6455 §4.1. Reads Connection / Upgrade / Sec-WebSocket-Version /
  * Sec-WebSocket-Key headers and the request method.

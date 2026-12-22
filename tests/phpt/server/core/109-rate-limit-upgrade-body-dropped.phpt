@@ -1,5 +1,5 @@
 --TEST--
-Rate limit (#414): with rules on, a request carrying Upgrade has its body dropped unread, takes no verdict and spends no token
+Rate limit (#414): with rules on, a request that offers a WebSocket upgrade has its body dropped unread, takes no verdict and spends no token
 --EXTENSIONS--
 true_async_server
 true_async
@@ -11,9 +11,10 @@ if (!class_exists('TrueAsync\WebSocket')) die('skip needs a WebSocket build');
 upload_tmp_dir={PWD}/tmp-109
 --FILE--
 <?php
-/* In a WebSocket build every request with an Upgrade header goes to the
- * upgrade path, which answers it without reading the body: 426 here, where
- * no WebSocket handler is registered (core/105 has the 405 of one). The rate
+/* In a WebSocket build a request that offers a WebSocket upgrade, whatever its
+ * method, goes to the upgrade path, which answers it without reading the
+ * body: 426 here, where no WebSocket handler is registered (core/105 has the
+ * 405 of one). The rate
  * limit leaves the verdict to the dispatch side for such a request, and the
  * body is dropped while it arrives: a multipart upload writes no temporary
  * file, nothing is counted, and the POST after it still has its token. */
@@ -51,7 +52,7 @@ spawn(function () use ($server, $port, $files_now) {
     $length = strlen($head) + strlen($data) + strlen($tail);
 
     $fp = rl_connect($port);
-    fwrite($fp, "POST /up HTTP/1.1\r\nHost: t\r\nUpgrade: x\r\nConnection: Upgrade\r\n"
+    fwrite($fp, "POST /up HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
               . "Content-Type: multipart/form-data; boundary=$boundary\r\nContent-Length: $length\r\n\r\n"
               . $head . substr($data, 0, 10000));
     delay(200);
