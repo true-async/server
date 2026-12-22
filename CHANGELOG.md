@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-22
+
 ### Fixed
 
 - **The server could crash after an exception that nobody caught in a coroutine of a handler, and at `stop()`.** The exception cancels the scope of the handlers, which was then freed before `start()` had drained it; when an exception handler of the user took the exception, the next request crashed the server. `stop()` cancels that scope itself, and a handler that outlasted `setShutdownTimeout()` and then waited in its `finally` block, a WebSocket or an SSE one say, had the same effect. The server keeps the scope now until it is done with it. `start()` also returned at once after such an exception, while handlers still ran their `finally` blocks, or served a request that was read at that moment, on a server that was gone; it waits for them now. The wait is that of `async.shutdown_grace`, not of `setShutdownTimeout()`: a handler that outlasts it is ended without the rest of its `finally` block. Evidence: `tests/phpt/server/core/142` ends in a use after free under AddressSanitizer before and passes after; `core/143`, `144`. The waiting needs a php-async with true-async/php-async#384; with an older one `start()` returns at once as before.
