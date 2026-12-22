@@ -732,6 +732,11 @@ final class HttpServerConfig
      * the calling process, which the caller has already set up, so the closure
      * is never invoked and that setup is yours to do. Pass `null` to clear.
      *
+     * On a {@see HttpServer::reload()} the first new worker runs it while all the
+     * old ones are still at work (TrueAsync ABI 0.29), and they leave only when it
+     * is through. So it must not wait for something an old worker holds until it
+     * leaves, and connections it opens are needed once more than there are workers.
+     *
      * @return static
      */
     public function setBootloader(?\Closure $bootloader): static {}
@@ -2187,12 +2192,20 @@ final class HttpServer
      * Invalidate the changed files first (opcache_invalidate) or rely on opcache
      * timestamp validation, otherwise the new workers compile the old code.
      *
+     * The first fresh worker runs the bootloader before any worker is told to
+     * leave. When it throws, exits or ends in a fatal error, reload() throws and
+     * the workers go on as they are, so catch it: a broken deploy then does not
+     * stop the server. This needs a php-async whose ThreadPool has reload_ex()
+     * (TrueAsync ABI 0.29); with an older one the workers leave first.
+     *
      * Usually you do not call this yourself — wire a trigger instead:
      * {@see HttpServerConfig::enableHotReload()} (watch files, for development)
      * or {@see HttpServerConfig::enableReloadOnSignal()} (SIGHUP, for a deploy).
      *
      * @return bool True when every replacement worker was resubmitted; false if
-     *              a reload is already running or a replacement failed.
+     *              a reload is already running or a replacement did not take its work. A replacement
+     *              after the first that fails in the bootloader is only printed: the
+     *              server goes on with a worker less until the next reload.
      */
     public function reload(): bool {}
 

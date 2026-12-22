@@ -225,8 +225,16 @@ final class HttpServer
      * on the pool parent (start() keeps running throughout); invalidate changed
      * files first (opcache_invalidate) or rely on opcache timestamp validation.
      *
+     * The first fresh worker runs the bootloader before any worker is told to
+     * leave. When it throws, exits or ends in a fatal error, reload() throws and
+     * the workers go on as they are, so catch it: a broken deploy then does not
+     * stop the server. This needs a php-async whose ThreadPool has reload_ex()
+     * (TrueAsync ABI 0.29); with an older one the workers leave first.
+     *
      * @return bool True when every replacement worker was resubmitted; false if
-     *              a reload is already in progress or some replacement failed.
+     *              a reload is already in progress or some replacement did not take its work. A replacement
+     *              after the first that fails in the bootloader is only printed: the
+     *              server goes on with a worker less until the next reload.
      */
     public function reload(): bool {}
 
