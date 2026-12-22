@@ -2321,8 +2321,10 @@ static void http_server_drain_scope(http_server_object *server)
     }
 
     /* server_scope is non-dispose-safely (see start()), so the cancel hard-
-     * terminates the handlers rather than zombifying them. */
-    if (false == ZEND_ASYNC_SCOPE_IS_COMPLETED(scope)) {
+     * terminates the handlers rather than zombifying them. A scope that an
+     * exception nobody caught has cancelled counts as completed while its
+     * handlers still end, and while requests that came later still run. */
+    if (false == ZEND_ASYNC_SCOPE_IS_COMPLETED(scope) || ZEND_ASYNC_SCOPE_IS_CANCELLED(scope)) {
         ZEND_ASYNC_SCOPE_CANCEL(scope, NULL, false, ZEND_ASYNC_SCOPE_IS_DISPOSE_SAFELY(scope));
         ZEND_ASYNC_SCOPE_AWAIT_AFTER_CANCELLATION(scope, co, NULL, NULL, NULL);
 
