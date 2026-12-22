@@ -2259,6 +2259,33 @@ static void http_server_scope_await_completion(zend_async_scope_t *scope, zend_c
     }
 }
 
+/* Gives up server_scope and the reference on its object. The scope is freed at once when it is empty;
+ * otherwise its coroutines are cancelled and it goes with the last of them. */
+static void http_server_release_scope(http_server_object *server)
+{
+    zend_async_scope_t *const scope = server->server_scope;
+    zend_object *const scope_object = server->scope_object;
+
+    server->server_scope = NULL;
+    server->scope_object = NULL;
+
+    if (scope == NULL) {
+        return;
+    }
+
+    ZEND_ASYNC_SCOPE_CLR_OWNER_PINNED(scope);
+
+    /* At request shutdown the destructor of the object may have run before this: it cancelled the
+     * coroutines, but the pin kept the scope. */
+    const bool object_destroyed = scope->scope_object == NULL;
+
+    OBJ_RELEASE(scope_object);
+
+    if (object_destroyed) {
+        scope->try_to_dispose(scope);
+    }
+}
+
 /* Graceful-shutdown drain (issue #74): empty server_scope before it is
  * disposed. Runs on the start() coroutine after stop() wakes it — not inside
  * stop(), which may be called from a handler that lives in server_scope. Waits
@@ -4583,19 +4610,13 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * calling scope_dispose. The scope then stays alive for the whole server
      * lifetime, regardless of how many handler coroutines complete.
      *
-     * We own one ref on the scope_object; releasing it in http_server_free
-     * triggers scope_destroy which cascades to proper scope cleanup
-     * (cancels any leftover coroutines, then disposes the struct). */
+     * An exception nobody catches cancels the scope with its parent, and a
+     * cancelled scope is freed once it is empty even so, while start() is yet
+     * to drain it: the owner pin keeps it until http_server_release_scope(). */
     /* A restart makes a fresh scope, so the one the previous run left behind
      * has to go first — overwriting the field would strand it, and nothing
      * else would ever release it. */
-    if (server->scope_object != NULL) {
-        zend_object *previous_scope_object = server->scope_object;
-
-        server->scope_object = NULL;
-        server->server_scope = NULL;
-        OBJ_RELEASE(previous_scope_object);
-    }
+    http_server_release_scope(server);
 
     server->server_scope = ZEND_ASYNC_NEW_SCOPE_WITH_OBJECT(ZEND_ASYNC_CURRENT_SCOPE);
 
@@ -4613,6 +4634,7 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * zombies and the shutdown drain's awaitAfterCancellation waits forever
      * (issue #74). Child request scopes inherit this non-safe mode. */
     ZEND_ASYNC_SCOPE_CLR_DISPOSE_SAFELY(server->server_scope);
+    ZEND_ASYNC_SCOPE_SET_OWNER_PINNED(server->server_scope);
 
     /* Keep our own pointer to the scope's zend_object. scope_destroy (the
      * dtor_obj handler) runs during request shutdown's dtor phase BEFORE
@@ -6924,22 +6946,11 @@ static void http_server_teardown(http_server_object *server)
 
     /* Fallback drain (issue #74): if start()'s drain never ran (freed mid-flight,
      * or stop() never called) and we can still suspend, empty the scope here.
-     * No-op in teardown/scheduler context — the OBJ_RELEASE below cancels the rest. */
+     * No-op in teardown/scheduler context — the release below cancels the rest. */
     http_server_drain_scope(server);
 
-    /* Release the scope_object we took at scope creation in start().
-     *
-     * scope_destroy (the object dtor) will clear scope->scope_object = NULL
-     * and call try_to_dispose. Now scope_object == NULL, scope_can_be_disposed
-     * stops blocking, and scope_dispose runs cleanly — cancelling any
-     * still-alive handler coroutines and freeing the struct. */
-    server->server_scope = NULL;
-
-    if (server->scope_object) {
-        zend_object *scope_object = server->scope_object;
-        server->scope_object = NULL;
-        OBJ_RELEASE(scope_object);
-    }
+    /* Cancels the handler coroutines that are still alive. */
+    http_server_release_scope(server);
 
 #ifdef HAVE_OPENSSL
     /* Tear down shared TLS context after all listeners (and therefore
