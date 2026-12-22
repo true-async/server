@@ -83,6 +83,7 @@ extern http_server_counters_t *http3_listener_local_counters(http3_listener_t *l
 #ifndef PHP_WIN32
 # include <sys/un.h>
 # include <sys/stat.h>
+# include <fcntl.h>
 # include <unistd.h>
 # include <netdb.h>
 # include <netinet/in.h>
@@ -201,6 +202,26 @@ typedef struct {
 #endif
 } http_listen_set_t;
 
+/* Open a socket for a listener. No child process inherits it, nor a duplicate: a program a handler
+ * runs would hold the address, and the workers of a reload could not bind it. */
+static zend_socket_t http_socket_open(int family, int type, int protocol)
+{
+#ifdef PHP_WIN32
+    return (zend_socket_t) WSASocketW(family, type, protocol, NULL, 0,
+        WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+#elif defined(SOCK_CLOEXEC)
+    return socket(family, type | SOCK_CLOEXEC, protocol);
+#else
+    const int fd = socket(family, type, protocol);
+
+    if (fd >= 0) {
+        (void) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+
+    return fd;
+#endif
+}
+
 /* Duplicate a listening descriptor so the caller can own and close its copy
  * independently. On Windows WSADuplicateSocketW is the supported same-process
  * mechanism — DuplicateHandle is not, once a layered provider is installed.
@@ -215,9 +236,9 @@ static zend_socket_t http_socket_dup(zend_socket_t fd)
     }
 
     return (zend_socket_t) WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO,
-        FROM_PROTOCOL_INFO, &info, 0, WSA_FLAG_OVERLAPPED);
+        FROM_PROTOCOL_INFO, &info, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 #else
-    return dup(fd);
+    return fcntl(fd, F_DUPFD_CLOEXEC, 0);
 #endif
 }
 
@@ -2796,7 +2817,7 @@ static zend_socket_t http_listen_set_acquire_unix(http_listen_set_t *set,
 
         http_server_unix_unlink_if_stale(path);
 
-        const zend_socket_t fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        const zend_socket_t fd = http_socket_open(AF_UNIX, SOCK_STREAM, 0);
         if (!http_socket_valid(fd)) {
             tsrm_mutex_unlock(set->lock);
             *error_out = "socket";
@@ -2977,8 +2998,7 @@ static zend_socket_t http_listen_set_acquire_tcp(http_listen_set_t *set,
             return (zend_socket_t) -1;
         }
 
-        const zend_socket_t fd =
-            (zend_socket_t) socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+        const zend_socket_t fd = http_socket_open(res->ai_family, res->ai_socktype, res->ai_protocol);
 
         if (!http_socket_valid(fd)) {
             freeaddrinfo(res);

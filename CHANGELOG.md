@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A reload whose bootloader failed stopped the whole server, with exit code 0.** The workers were told to leave before the new code had run once, and the replacement that failed closed the pool. The first replacement now runs the bootloader while the workers go on; if it throws, exits or ends in a fatal error, `HttpServer::reload()` throws the reason and nothing has changed. The bootloader therefore has to finish while all the old workers are at work: one that waits for a lock or a connection only a leaving worker gives up makes the reload wait forever. A reload on SIGHUP or by the watcher prints it to stderr. Evidence: `core/137` gets no answer after the first failed reload before, all of them after; `core/138`. Needs a php-async with TrueAsync ABI 0.29; with an older one a reload works as before.
+- **A program run by a handler inherited the listening socket the workers share** (macOS, the BSDs other than FreeBSD, and everywhere a listener on port 0 or a Unix socket), so the address stayed taken while the program ran, and a reload in that time ended the server with "Failed to acquire TCP listener". Evidence: `core/140`.
 
 ## [1.1.0] - 2026-12-02
 
