@@ -214,6 +214,10 @@ struct _http_connection_t {
     zend_async_io_write_free_cb_t out_writev_user_cb;
     void                         *out_writev_user_data;
 
+    /* What is left of a large HTTP/1 write that goes out in slices, or NULL.
+     * Freed through out_writev_user_cb. */
+    struct http_out_slices_s     *out_slices;
+
     /* Outbound-drain hook (transport backpressure). A consumer that
      * suspended a producer over the high-water mark sets this; the batched
      * completion path calls it once out_pending falls back to/below the
@@ -327,6 +331,9 @@ struct _http_connection_t {
      * been seen. The first one ends the keep-alive wait and starts the read
      * timeout, once per request: the bytes after it buy no more time. */
     unsigned                 awaiting_request : 1;
+    /* Set around the submit of a slice: a refused one calls the completion
+     * from inside the submit. */
+    unsigned                 out_slice_submitting : 1;
 
     /* Intrusive doubly-linked node. Dual role:
      *   - while the slot is ALIVE, (next_conn, prev_conn) link into

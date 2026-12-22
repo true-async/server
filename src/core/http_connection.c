@@ -633,6 +633,7 @@ void http_connection_destroy(http_connection_t *conn)
 
             conn->out_writev_user_cb   = NULL;
             conn->out_writev_user_data = NULL;
+            conn->out_slices           = NULL;
             user_cb(user_data, io);
         }
 
@@ -2248,6 +2249,174 @@ void http_connection_absorb_write_verdict(http_connection_t *conn, const zend_as
     }
 }
 
+/* {{{ Sliced writes.
+ *
+ * One write completes when its last byte is in the kernel, so the write
+ * deadline of a large body would time the whole transfer and cut a peer that
+ * reads steadily but takes longer than write_timeout. A large HTTP/1 write goes
+ * out in slices instead, each with a deadline of its own.
+ *
+ * The slice is small enough for a slow peer: 128 KiB in a 30 s timeout asks for
+ * 4.4 KB/s. It costs one pass of the event loop. */
+#define HTTP_OUT_SLICE_BYTES (128u * 1024u)
+#define HTTP_OUT_SLICE_IOV   4
+
+typedef struct http_out_slices_s {
+    zend_async_io_write_free_cb_t free_cb;
+    void                         *user_data;
+    size_t                        slice_len;   /* the slice in flight */
+    size_t                        offset;      /* into iov[index] */
+    unsigned                      count;
+    unsigned                      index;       /* first buffer not fully submitted */
+    zend_async_buf_t              iov[1];      /* over-allocated to count */
+} http_out_slices_t;
+
+static void http_send_batched_writev_completion_cb(void *data, zend_async_io_t *io);
+
+static bool out_wants_slices(const http_connection_t *conn, const size_t len)
+{
+    return UNEXPECTED(len > HTTP_OUT_SLICE_BYTES)
+        && conn->protocol_type == HTTP_PROTOCOL_HTTP1 && conn->write_timeout_ms > 0;
+}
+
+static void out_slices_release(void *data, zend_async_io_t *io)
+{
+    http_out_slices_t *const slices = (http_out_slices_t *)data;
+
+    if (slices->free_cb != NULL) {
+        slices->free_cb(slices->user_data, io);
+    }
+
+    efree(slices);
+}
+
+/* Submits the next slice. False when nothing is left or the submit failed,
+ * which latches write_failed; the caller then finishes the write. */
+static bool out_slices_submit_next(http_connection_t *conn)
+{
+    http_out_slices_t *const slices = conn->out_slices;
+    zend_async_buf_t iov[HTTP_OUT_SLICE_IOV];
+    unsigned iov_count = 0;
+    size_t room = HTTP_OUT_SLICE_BYTES;
+
+    while (room > 0 && iov_count < HTTP_OUT_SLICE_IOV && slices->index < slices->count) {
+        const zend_async_buf_t *const buf = &slices->iov[slices->index];
+        const size_t rest = buf->len - slices->offset;
+        const size_t taken = rest < room ? rest : room;
+
+        if (taken > 0) {
+            iov[iov_count].base = buf->base + slices->offset;
+            iov[iov_count].len = taken;
+            iov_count++;
+            room -= taken;
+            slices->offset += taken;
+        }
+
+        if (slices->offset == buf->len) {
+            slices->index++;
+            slices->offset = 0;
+        }
+    }
+
+    if (iov_count == 0) {
+        return false;
+    }
+
+    slices->slice_len = HTTP_OUT_SLICE_BYTES - room;
+    http_connection_arm_write_deadline(conn);
+
+    conn->out_slice_submitting = true;
+    const zend_async_io_req_t *const req = ZEND_ASYNC_IO_WRITEV_EX(
+        conn->io, iov, iov_count, http_send_batched_writev_completion_cb, conn);
+    conn->out_slice_submitting = false;
+
+    if (UNEXPECTED(req == NULL)) {
+        http_absorb_io_submission_exception(conn, __func__);
+        conn->write_failed = true;
+        return false;
+    }
+
+    return true;
+}
+
+/* Starts a sliced write; out_in_flight and out_in_flight_bytes are set. As with
+ * a submit the reactor refuses, a failure has run the completion, which may
+ * have destroyed the connection. */
+static bool out_slices_begin(http_connection_t *conn, const zend_async_buf_t *iov,
+                             const unsigned iov_count, zend_async_io_write_free_cb_t free_cb,
+                             void *user_data)
+{
+    http_out_slices_t *const slices =
+        emalloc(offsetof(http_out_slices_t, iov) + iov_count * sizeof(*iov));
+
+    slices->free_cb = free_cb;
+    slices->user_data = user_data;
+    slices->slice_len = 0;
+    slices->offset = 0;
+    slices->count = iov_count;
+    slices->index = 0;
+    memcpy(slices->iov, iov, iov_count * sizeof(*iov));
+
+    conn->out_slices = slices;
+    conn->out_writev_user_cb = out_slices_release;
+    conn->out_writev_user_data = slices;
+
+    if (EXPECTED(out_slices_submit_next(conn))) {
+        return true;
+    }
+
+    http_send_batched_writev_completion_cb(conn, conn->io);
+    return false;
+}
+
+static void out_tail_buf_free(void *data, zend_async_io_t *io)
+{
+    (void)io;
+    efree(data);
+}
+/* }}} */
+
+static void http_send_batched_completion_cb(void *data, zend_async_io_t *io);
+
+/* Sends the coalesced tail behind the write that has just completed;
+ * out_in_flight stays set, so the chain goes on. False when there is no tail.
+ * True may mean the submit failed, and then the connection may be gone. */
+static bool out_submit_tail(http_connection_t *conn)
+{
+    if (conn->out_pending_len == 0) {
+        return false;
+    }
+
+    char *const tail_buf = conn->out_pending_buf;
+    const size_t tail_len = conn->out_pending_len;
+    conn->out_pending_buf = NULL;
+    conn->out_pending_len = 0;
+    conn->out_pending_cap = 0;
+    conn->out_in_flight_bytes = tail_len;
+
+    if (out_wants_slices(conn, tail_len)) {
+        const zend_async_buf_t iov = { .base = tail_buf, .len = tail_len };
+
+        if (EXPECTED(out_slices_begin(conn, &iov, 1, out_tail_buf_free, tail_buf))) {
+            out_signal_drain(conn);
+        }
+
+        return true;
+    }
+
+    http_connection_arm_write_deadline(conn);
+    const zend_async_io_req_t *const req = ZEND_ASYNC_IO_WRITE_EX(
+        conn->io, tail_buf, tail_len, http_send_batched_completion_cb);
+
+    if (UNEXPECTED(req == NULL)) {
+        http_send_batched_submit_failed(conn, __func__);
+    } else {
+        out_signal_drain(conn);
+    }
+
+    return true;
+}
+
 static void http_send_batched_completion_cb(void *data, zend_async_io_t *io)
 {
     efree(data);
@@ -2260,56 +2429,11 @@ static void http_send_batched_completion_cb(void *data, zend_async_io_t *io)
 
     http_connection_absorb_write_verdict(conn, io);
 
-    if (conn->out_pending_len > 0) {
-        char  *next_buf = conn->out_pending_buf;
-        size_t next_len = conn->out_pending_len;
-        conn->out_pending_buf = NULL;
-        conn->out_pending_len = 0;
-        conn->out_pending_cap = 0;
-        conn->out_in_flight_bytes = next_len;
-        /* out_in_flight stays true — chain continues. */
-        http_connection_arm_write_deadline(conn);
-        zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
-            conn->io, next_buf, next_len, http_send_batched_completion_cb);
-
-        if (UNEXPECTED(req == NULL)) {
-            http_send_batched_submit_failed(conn, __func__);
-        } else {
-            out_signal_drain(conn);
-        }
-
+    if (out_submit_tail(conn)) {
         return;
     }
 
     http_send_batched_finish(conn);
-}
-
-/* Drain pending-buf tail via the regular efree completion chain. Shared by
- * the zstr-batched completion (which can't reuse the efree cb directly —
- * its data pointer is a zstr->val, not an emalloc'd buffer). */
-static bool h1_batched_drain_pending(http_connection_t *conn)
-{
-    if (conn->out_pending_len == 0) {
-        return false;
-    }
-
-    char  *next_buf = conn->out_pending_buf;
-    const size_t next_len = conn->out_pending_len;
-    conn->out_pending_buf = NULL;
-    conn->out_pending_len = 0;
-    conn->out_pending_cap = 0;
-    conn->out_in_flight_bytes = next_len;
-
-    http_connection_arm_write_deadline(conn);
-    zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
-        conn->io, next_buf, next_len, http_send_batched_completion_cb);
-
-    if (UNEXPECTED(req == NULL)) {
-        http_send_batched_submit_failed(conn, __func__);
-        return false;
-    }
-
-    return true;
 }
 
 static void http_send_batched_zstr_completion_cb(void *data, zend_async_io_t *io)
@@ -2325,7 +2449,7 @@ static void http_send_batched_zstr_completion_cb(void *data, zend_async_io_t *io
 
     http_connection_absorb_write_verdict(conn, io);
 
-    if (h1_batched_drain_pending(conn)) {
+    if (out_submit_tail(conn)) {
         return;
     }
 
@@ -2414,7 +2538,23 @@ static void http_send_batched_writev_completion_cb(void *data, zend_async_io_t *
 
     http_connection_t *conn = (http_connection_t *)data;
 
+    /* A slice the reactor refused: out_slices_submit_next reports it. */
+    if (UNEXPECTED(conn->out_slice_submitting)) {
+        return;
+    }
+
     http_connection_absorb_write_verdict(conn, io);
+
+    if (conn->out_slices != NULL) {
+        conn->out_in_flight_bytes -= conn->out_slices->slice_len;
+
+        if (!conn->write_failed && out_slices_submit_next(conn)) {
+            out_signal_drain(conn);
+            return;
+        }
+
+        conn->out_slices = NULL;
+    }
 
     /* User release first; pulled to a local so a re-entrant emit sees cleared slot. */
     zend_async_io_write_free_cb_t user_cb = conn->out_writev_user_cb;
@@ -2426,23 +2566,7 @@ static void http_send_batched_writev_completion_cb(void *data, zend_async_io_t *
         user_cb(user_data, io);
     }
 
-    if (conn->out_pending_len > 0) {
-        char  *next_buf = conn->out_pending_buf;
-        size_t next_len = conn->out_pending_len;
-        conn->out_pending_buf = NULL;
-        conn->out_pending_len = 0;
-        conn->out_pending_cap = 0;
-        conn->out_in_flight_bytes = next_len;
-        http_connection_arm_write_deadline(conn);
-        zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
-            conn->io, next_buf, next_len, http_send_batched_completion_cb);
-
-        if (UNEXPECTED(req == NULL)) {
-            http_send_batched_submit_failed(conn, __func__);
-        } else {
-            out_signal_drain(conn);
-        }
-
+    if (out_submit_tail(conn)) {
         return;
     }
 
@@ -2481,14 +2605,19 @@ bool http_connection_send_batched_writev(http_connection_t *conn,
     }
 
     /* No write in flight — submit WRITEV_EX directly (zero-copy iov). */
-    conn->out_writev_user_cb   = free_cb;
-    conn->out_writev_user_data = user_data;
     conn->out_in_flight = true;
     conn->out_in_flight_bytes = 0;
 
     for (unsigned i = 0; i < niov; i++) {
         conn->out_in_flight_bytes += iov[i].len;
     }
+
+    if (out_wants_slices(conn, conn->out_in_flight_bytes)) {
+        return out_slices_begin(conn, iov, niov, free_cb, user_data);
+    }
+
+    conn->out_writev_user_cb   = free_cb;
+    conn->out_writev_user_data = user_data;
 
     http_connection_arm_write_deadline(conn);
 

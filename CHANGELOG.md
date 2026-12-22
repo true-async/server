@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **On HTTP/1 the deadline of a connection ran on while a request was handled and answered.** The next request on a kept connection inherited the keep-alive deadline (5 s by default): an upload that took longer was cut, and so was a TLS response, on a fresh connection once the read timeout (30 s) had passed. With a read timeout of 2 s and a keep-alive of 1 s, `tls/022` gets 7389184 of the 8388608 bytes of a file before and all of them after, and `h1/083` loses a 2.2 s upload before. Now the read timeout covers the receiving of a request, the keep-alive timeout the wait between requests, and neither runs in between. The read timeout stays a limit on the whole request, so trickled bytes buy no time.
 - **Over TLS on HTTP/1 a client that stopped reading kept its connection and its handler for good, and one that left in the middle of a file kept the connection.** `setWriteTimeout()` ends the first now; `tls/023` counts 4 connections after three times the write timeout before and 0 after.
+- **`setWriteTimeout()` cut a `setBody()` response over plaintext HTTP/1 that a slow client was still reading.** It timed the whole response, as one write: with a timeout of 1 s a client that takes 3 s over 25165824 bytes got 11348398 of them. It now ends a client that takes nothing for that long, as over TLS. Evidence: `h1/084`.
 
 ## [1.1.1] - 2026-12-22
 

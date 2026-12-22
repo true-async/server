@@ -539,6 +539,21 @@ $config
     ->setDrainCooldownMs(10000);            // min gap between reactive drains
 ```
 
+On HTTP/1 each timeout covers one phase of a connection:
+
+- **read** — receiving a request, from its first byte to the last byte of its
+  body, or from the accept for the first request. It is a limit on the whole,
+  so a client that trickles bytes gains no time.
+- **write** — a client that takes nothing of the response. It is not a limit on
+  the whole response: a slow client that goes on reading gets all of it. A
+  single `write()` of a large chunk over plaintext is still timed as one, and a
+  file body over plaintext is not timed at all.
+- **keep-alive** — the wait between the last byte of a response and the first
+  byte of the next request.
+
+None of them runs while a handler works. With body streaming on, that includes a
+handler that waits in `readBody()` for a client that stopped sending.
+
 Backpressure has two independent layers:
 
 1. **Hard cap** — when `active_connections >= max_connections`, the
