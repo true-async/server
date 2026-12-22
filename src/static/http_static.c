@@ -243,6 +243,11 @@ http_static_result_t http_static_try_serve_mounts(
 			continue;
 		}
 
+		/* No file has such a name, but a route of the application may. */
+		if (UNEXPECTED(rc == HTTP_STATIC_PATH_NOT_A_FILE)) {
+			return HTTP_STATIC_PASSTHROUGH;
+		}
+
 		if (UNEXPECTED(rc == HTTP_STATIC_PATH_BAD_REQUEST)) {
 			http_response_emit_status_body(response_obj, 400, "Bad Request", 11);
 			return HTTP_STATIC_HANDLED;
