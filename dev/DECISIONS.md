@@ -2,6 +2,15 @@
 
 Architectural decisions, newest first. Workflow rules live in `dev/WORKFLOW.md`.
 
+- 2026-12-23 An exception that nobody caught in a coroutine started by a handler
+  is processed by the server and no longer ends it: `set_exception_handler()`
+  takes it, else the log. The server sets it as the exception handler of its own
+  `Async\Scope` (`src/core/server_scope.c`). Edmond.
+  Why: Scope already has the mechanism, and the nearest handler wins there. So a
+  handler on a scope around `start()` no longer gets these exceptions.
+  Rejected: replacing `catch_or_cancel` of the server scope and wrapping the Scope
+  methods that set a handler, which kept outer handlers first but was a second
+  mechanism beside the one Scope has.
 - 2026-11-12 Every Windows TCP listener keeps one AcceptEx at a time, as
   php-async #307 made it (S3.10, S3.14). Edmond, final: one mode everywhere,
   simpler than a rule that picks one.

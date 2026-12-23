@@ -132,6 +132,34 @@ The request object is read-only. The response object is the only
 mechanism for output; the server emits the response when the handler
 returns or when `$res->end()` is called explicitly.
 
+### An exception nobody catches
+
+One thrown by the handler itself becomes the response: the code of an
+`HttpException`, 500 for anything else, whose text goes to the log.
+
+One thrown in a coroutine that a handler started, `spawn()` without `await()`
+say, does not end the server or touch other requests. It goes to the first of
+these that exists:
+
+1. an exception handler (`setExceptionHandler()`,
+   `setChildScopeExceptionHandler()`) of the scope the coroutine was started
+   in, or of a scope above it that the handler made;
+2. the handler of `set_exception_handler()`, that of the worker thread in a
+   pool. What it throws is logged;
+3. the log: `uncaught exception in a background coroutine: …`, an `E_WARNING`.
+
+(2) and (3) are the exception handler of the server's own scope, so a handler on
+a scope around `start()` does not get these exceptions.
+
+Unless (1) took it, the exception also cancels the other coroutines of its own
+request. A handler still running then answers 500, or, if the response has
+begun, breaks it off. With `setRequestScope(false)` nothing is cancelled and the
+handler goes on.
+
+A scope made by `new Scope()` belongs to no request. An exception that nobody
+catches in it ends the process, as in any script, so give it an exception
+handler or use `Scope::inherit()`.
+
 ---
 
 ## 3.5. The response body

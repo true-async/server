@@ -5,11 +5,10 @@ true_async_server
 true_async
 --FILE--
 <?php
-/* The exception cancels the scope of the handlers, but the exception handler takes it and the server
- * goes on. The requests that come later are owed what stop() owes to any: setShutdownTimeout() to end
+/* The exception cancels the request it belongs to, the exception handler takes it, and the server goes
+ * on. The requests that come later are owed what stop() owes to any: setShutdownTimeout() to end
  * by themselves, then a cancellation that runs their finally blocks. */
 
-use Async\Scope;
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
 use function Async\await;
@@ -47,12 +46,11 @@ $server->addHttpHandler(static function ($request, $response): void {
     $response->setBody('ok');
 });
 
-$around = new Scope();
-$around->setChildScopeExceptionHandler(static function ($scope, $coroutine, $exception): void {
+set_exception_handler(static function (Throwable $exception): void {
     echo "the exception handler: ", $exception->getMessage(), "\n";
 });
 
-$start = $around->spawn(static fn() => $server->start());
+$start = spawn(static fn() => $server->start());
 delay(50);
 
 $clients = [];

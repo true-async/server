@@ -1501,6 +1501,9 @@ int http_handler_exception_status(const zend_object *exc);
  * not go through a user error handler. An HttpException is a deliberate answer
  * and a cancellation is not a failure: neither is logged. */
 void http_handler_log_uncaught(const char *where, zend_object *exc);
+/* The same for an exception that nobody caught in a coroutine a handler started. An
+ * Async\CompositeException is logged as the exceptions it holds. */
+void http_background_log_uncaught(zend_object *exc);
 
 /* Reports `message` as an E_WARNING that no error handler of the user sees. */
 void http_handler_log_warning(zend_string *message);

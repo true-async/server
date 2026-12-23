@@ -552,6 +552,7 @@ if test "$PHP_HTTP_SERVER" != "no"; then
     src/core/response_wire.c
     src/core/response_delivery.c
     src/core/worker_dispatch.c
+    src/core/server_scope.c
     src/core/worker_inbox.c
     src/core/worker_registry.c
     src/core/stats_registry.c

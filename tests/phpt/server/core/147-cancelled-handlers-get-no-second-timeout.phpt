@@ -9,7 +9,7 @@ async.shutdown_grace=500
 <?php
 /* A handler that swallows its cancellation is ended after async.shutdown_grace. The timeout is the wait
  * before a cancellation, and here it has come: from the scope around start(), or from an exception
- * thrown while stop() waited. */
+ * thrown beside start() while stop() waited. */
 
 use Async\Scope;
 use TrueAsync\HttpServer;
@@ -20,7 +20,7 @@ use function Async\spawn;
 
 require __DIR__ . '/../_free_port.inc';
 
-function run(string $title, callable $end): void
+function run(string $title, callable $end, ?Scope $around = null): void
 {
     $port = tas_free_port();
     $server = new HttpServer(
@@ -32,13 +32,6 @@ function run(string $title, callable $end): void
     );
 
     $server->addHttpHandler(static function ($request, $response): void {
-        if ($request->getPath() === '/throw') {
-            spawn(static function (): void {
-                delay(1000);
-                throw new RuntimeException('thrown during stop()');
-            });
-        }
-
         while (true) {
             try {
                 delay(20000);
@@ -47,15 +40,18 @@ function run(string $title, callable $end): void
         }
     });
 
-    $around = new Scope();
-    $around->setChildScopeExceptionHandler(static function (): void {});
+    if ($around === null) {
+        $around = new Scope();
+        $around->setChildScopeExceptionHandler(static function (): void {});
+    }
+
     $start = $around->spawn(static fn() => $server->start());
     delay(50);
 
     $clients = [];
 
-    foreach (['/throw', '/stubborn'] as $path) {
-        if ($path === '/throw' && $title !== 'an exception during stop()') {
+    foreach (['/another', '/stubborn'] as $path) {
+        if ($path === '/another' && $title !== 'an exception during stop()') {
             continue;
         }
 
@@ -77,7 +73,17 @@ function run(string $title, callable $end): void
 }
 
 run('the scope around start() cancelled', static fn($around, $server) => $around->cancel());
-run('an exception during stop()', static fn($around, $server) => $server->stop());
+
+/* The exception is thrown beside start(), and a scope further out takes it. */
+$outer = new Scope();
+$outer->setChildScopeExceptionHandler(static function (): void {});
+run('an exception during stop()', static function ($around, $server): void {
+    $around->spawn(static function (): void {
+        delay(1000);
+        throw new RuntimeException('thrown during stop()');
+    });
+    $server->stop();
+}, Scope::inherit($outer));
 ?>
 --EXPECT--
 the scope around start() cancelled: no second timeout

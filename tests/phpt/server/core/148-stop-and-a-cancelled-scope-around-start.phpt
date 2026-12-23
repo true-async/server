@@ -18,6 +18,8 @@ use function Async\spawn;
 
 require __DIR__ . '/../_free_port.inc';
 
+set_exception_handler(static function (): void {});
+
 function run(string $title, Scope $around, callable $end): void
 {
     echo $title, "\n";
@@ -44,7 +46,6 @@ function run(string $title, Scope $around, callable $end): void
         }
     });
 
-    $around->setChildScopeExceptionHandler(static function (): void {});
     $start = $around->spawn(static fn() => $server->start());
     delay(50);
 
