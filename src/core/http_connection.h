@@ -450,9 +450,9 @@ typedef struct {
 
 /* Bailout firewall: log helper called from every handler-entry zend_catch
  * (H1, H2, H3). Reads PG(last_error_*) for the cause (set by zend_error_cb
- * just before zend_bailout), emits zend_error(E_WARNING, ...) so SAPI
- * routes it through the normal error_log/display_errors pipeline, and
- * dumps a C backtrace to stderr. Safe to call from a zend_catch block —
+ * just before zend_bailout), emits an E_WARNING so SAPI routes it through
+ * the normal error_log/display_errors pipeline, or prints the line to
+ * stderr when both are off, and dumps a C backtrace to stderr. Safe to call from a zend_catch block —
  * touches only pemalloc-backed PG state and libc.
  *
  * proto: short tag for the protocol the bailout fired in ("h1"/"h2"/"h3").

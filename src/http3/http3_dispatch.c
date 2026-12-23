@@ -1155,7 +1155,7 @@ static const grpc_finish_ops_t h3_grpc_finish_ops = {
     .commit               = h3_grpc_commit,
 };
 
-static void h3_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+static void h3_handler_coroutine_dispose_run(zend_coroutine_t *coroutine)
 {
     http3_stream_t *s = (http3_stream_t *)coroutine->extended_data;
     ZEND_ASSERT(s != NULL);
@@ -1276,4 +1276,9 @@ static void h3_handler_coroutine_dispose(zend_coroutine_t *coroutine)
     }
 
     h3_dispose_tail(c, s);
+}
+
+static void h3_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+{
+    http_oom_scope_dispose(coroutine, h3_handler_coroutine_dispose_run);
 }

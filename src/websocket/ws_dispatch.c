@@ -459,7 +459,7 @@ void ws_handler_close_internal_error(websocket_object *w)
  *      sees a successful upgrade followed by an immediate close,
  *      which is well-defined behaviour.
  */
-static void ws_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+static void ws_handler_coroutine_dispose_run(zend_coroutine_t *coroutine)
 {
     ws_handler_ctx_t *ctx = (ws_handler_ctx_t *)coroutine->extended_data;
     if (ctx == NULL) {
@@ -568,5 +568,10 @@ static void ws_handler_coroutine_dispose(zend_coroutine_t *coroutine)
             conn->destroy_pending = true;
         }
     }
+}
+
+static void ws_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+{
+    http_oom_scope_dispose(coroutine, ws_handler_coroutine_dispose_run);
 }
 /* }}} */

@@ -18,6 +18,7 @@
 #include "main/php_network.h"           /* php_socket_t, SOCK_ERR, closesocket, php_socket_errno */
 #include "Zend/zend_async_API.h"
 #include "core/bailout_guard.h"
+#include "core/oom_guard.h"
 #include "fiu-local.h"
 #include "Zend/zend_hrtime.h"
 #include "Zend/zend_enum.h"
@@ -600,8 +601,8 @@ struct http_server_object {
     bool                     scope_drained;
     /* The scope around start() was cancelled during this run, and start() with it. */
     bool                     cancelled_with_scope;
-    /* Set before a pool worker tears its clone down after a bailout: the
-     * teardown then neither suspends nor calls PHP. */
+    /* Set before start() or a pool worker tears the server down after a
+     * bailout: the teardown then neither suspends nor calls PHP. */
     bool                     after_bailout;
     /* Set by http_server_teardown. A pool worker tears its clone down before
      * its task completes, whether or not the object is freed then. */
@@ -2408,7 +2409,7 @@ static void http_server_drain_scope(http_server_object *server)
  * reactor extracted from libuv; `exception` is set on accept failures.
  * No manual accept() loop here — libuv's uv_listen drains the backlog
  * and notifies us per connection. */
-static void http_server_accept_callback(
+static void http_server_accept_callback_run(
     zend_async_event_t *event,
     zend_async_event_callback_t *callback,
     void *result,
@@ -2530,6 +2531,18 @@ static void http_server_accept_callback(
         && server->counters_live->active_connections >= server->pause_high) {
         http_server_pause_listeners(server, /*drain_connections=*/true);
     }
+}
+
+static void http_server_accept_callback(
+    zend_async_event_t *event,
+    zend_async_event_callback_t *callback,
+    void *result,
+    zend_object *exception)
+{
+    http_oom_scope_t oom_scope;
+    http_oom_scope_begin(&oom_scope);
+    http_server_accept_callback_run(event, callback, result, exception);
+    http_oom_scope_forgive(&oom_scope);
 }
 
 /* {{{ Built-in worker pool — issue #11.
@@ -5233,9 +5246,9 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
     http_server_pool_ctl_leave(server);
 
     if (UNEXPECTED(bailout)) {
-        /* Nothing drains here — the sessions are torn down later, during request
-         * shutdown, with the tree already gone. room_topic_unsubscribe_all copes
-         * with that; it is the one path where it has to. */
+        /* Nothing drains here — the sessions are torn down below, with the tree
+         * already gone. room_topic_unsubscribe_all copes with that; it is the
+         * one path where it has to. */
         if (room_hub_attached) {
             /* The request is over — this teardown wakes nobody, because whoever
              * was parked on a room here unwinds with us. */
@@ -5245,6 +5258,14 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
         /* No fence on this path: unpublishing at least keeps new picks off an
          * inbox that http_server_free frees. */
         http_server_worker_inbox_unpublish(server);
+
+        /* The scheduler is ending every coroutine. A listener or a connection
+         * left armed would go on feeding requests to it, and at request shutdown
+         * the last loop run would read from a client after the object store is
+         * gone. */
+        http_log_server_stop_nowait(&server->log_state);
+        server->after_bailout = true;
+        http_server_teardown(server);
 
         /* zend_bailout() does not return to the wrapper that set it. */
         server->start_active = false;
@@ -6941,10 +6962,11 @@ static void http_server_transit_static_release(http_server_transit_static_t *t);
  * run, closes the transport, drains and releases the scope, frees the C-side
  * resources. A second call is a no-op; the flag is set first, so a bailout
  * part-way through leaks the rest instead of letting the free handler free it
- * twice. It runs from the free handler, or earlier from a pool worker once its
- * start() returns or bails out, on the coroutine the run was on, so the drain
- * and the delivery owner close can still suspend. The object may outlive it:
- * its fields are left empty, not dangling; start(), getConfig() and the add*
+ * twice. It runs from the free handler, or earlier from a start() that a
+ * bailout ended or from a pool worker once its start() returns or bails out,
+ * on the coroutine the run was on, so the drain and the delivery owner close
+ * can still suspend. The object may outlive it: its fields are left empty, not
+ * dangling; start(), getConfig() and the add*
  * methods refuse it, the others read the empty state. Nothing may allocate
  * into a torn-down object: the free handler will not run this again. */
 static void http_server_teardown(http_server_object *server)
