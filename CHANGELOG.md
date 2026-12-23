@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A server without workers could crash after it had run into `memory_limit`.** Memory the server itself took past the limit, for the log line of a failed handler, for its response or for a request still arriving, was taken for an error of whichever coroutine ran next, and ended the server. `start()` then left its listener and connections armed, and at request shutdown a client that disconnected crashed the process (SIGSEGV in `zend_objects_store_put()`). Such memory ends nothing now, and after a fatal error `start()` closes its transport. Evidence: `core/161` ends the server before and answers after; `core/162` fails the assertion "The event loop must be stopped" in a debug build before.
+- **After one handler had passed `memory_limit` the worker leaked for the rest of its life.** PHP's cycle collector stayed off (`gc_status()['protected']`), and every generator that was dropped unfinished leaked its frame and skipped its `finally` blocks. With 100 generators a request, 120 requests after the error took 3.1 MB before and 0.6 KB after. Evidence: `core/160`.
+- **A handler that a fatal error had ended could answer 500 with nothing in any log.** The line of the server went to the application's error handler, which in Laravel throws, and with `display_errors` and `log_errors` off PHP printed nothing either. The line passes the application's handler by now, and goes to stderr when both settings are off; with `TRUE_ASYNC_SERVER_REACTOR_POOL=1` there was no line at all. Evidence: `core/160` counts 1 call of the error handler before and 0 after.
+
 ## [1.1.2] - 2026-12-23
 
 ### Fixed

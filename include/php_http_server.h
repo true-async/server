@@ -1502,6 +1502,9 @@ int http_handler_exception_status(const zend_object *exc);
  * and a cancellation is not a failure: neither is logged. */
 void http_handler_log_uncaught(const char *where, zend_object *exc);
 
+/* Reports `message` as an E_WARNING that no error handler of the user sees. */
+void http_handler_log_warning(zend_string *message);
+
 /* Config class entry */
 extern zend_class_entry *http_server_config_ce;
 

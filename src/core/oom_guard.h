@@ -14,6 +14,8 @@
 #include "zend_globals.h"
 #include "zend_globals_macros.h"
 #include "zend_exceptions.h"
+#include "Zend/zend_async_API.h"
+#include "core/bailout_guard.h"
 #include "log/http_log.h"
 
 /* A request body is buffered with fallible allocations (femalloc,
@@ -56,11 +58,17 @@ static zend_always_inline void http_oom_drop(void)
 
 /* After a user handler returns: true when it passed memory_limit. The engine
  * has then reported the fatal error and unwound the handler with an exit,
- * which leaves the same engine state as the bailout a fatal error caused
- * before php-src 3584a98bda0, and the frames that held the memory are gone.
- * Clears the exit and the error state, so the caller treats the handler as
- * bailed out (500, one request) instead of php-async ending the worker for a
- * memory-limit error left pending in the coroutine. */
+ * and the frames that held the memory are gone. Clears the exit and the error
+ * state, so the caller treats the handler as bailed out (500, one request)
+ * instead of php-async ending the worker for a memory-limit error left pending
+ * in the coroutine.
+ *
+ * zend_handle_delayed_oom() reports the error through a bailout that it catches
+ * itself, so no firewall sees it, and gives back the frame but neither
+ * gc_protect nor CG(unclean_shutdown). Both are for a request that is about to
+ * end: the first stops the cycle collector, the second makes every generator
+ * leak its frame and skip its finally blocks. No snapshot is restored: another
+ * handler may have been unwinding when this one began. */
 static zend_always_inline bool http_oom_take_handler_fatal(void)
 {
     if (EXPECTED(!ZEND_HAS_OOM())) {
@@ -72,6 +80,8 @@ static zend_always_inline bool http_oom_take_handler_fatal(void)
     }
 
     http_oom_drop();
+    gc_protect(false);
+    CG(unclean_shutdown) = http_bailout_caught;
     return true;
 }
 
@@ -105,6 +115,29 @@ static zend_always_inline bool http_oom_scope_end(const http_oom_scope_t *scope,
                    oom->message != NULL ? ZSTR_VAL(oom->message) : "memory_limit exhausted");
     http_oom_drop();
     return true;
+}
+
+/* Ends a scope around the server's own work: a log line, a response, a read
+ * callback. Its allocations past memory_limit have succeeded and the request
+ * they serve is answered, so the error is dropped. Left pending it would fail
+ * whichever handler runs next, or, when the coroutine finishes first, make
+ * php-async end the worker. A destructor that ran in the scope may have been
+ * unwound by it, which leaves the exit to clear as well. */
+static zend_always_inline void http_oom_scope_forgive(const http_oom_scope_t *scope)
+{
+    if (EXPECTED(!scope->pending_before)) {
+        (void)http_oom_take_handler_fatal();
+    }
+}
+
+/* Runs a coroutine's dispose handler as the server's own work. */
+static zend_always_inline void http_oom_scope_dispose(zend_coroutine_t *coroutine,
+                                                      const zend_async_coroutine_dispose dispose)
+{
+    http_oom_scope_t scope;
+    http_oom_scope_begin(&scope);
+    dispose(coroutine);
+    http_oom_scope_forgive(&scope);
 }
 
 #endif /* HTTP_OOM_GUARD_H */

@@ -1402,7 +1402,7 @@ static void http_connection_read_callback_dispose(
  * notify isn't for our outstanding read (e.g. a write completion that
  * fired during dispatch), we ignore it.
  */
-static void http_connection_read_callback_fn(
+static void http_connection_read_callback_run(
     zend_async_event_t *event,
     zend_async_event_callback_t *callback,
     void *result,
@@ -1558,6 +1558,18 @@ static void http_connection_read_callback_fn(
     if (terminal) {
         http_connection_read(conn);
     }
+}
+
+static void http_connection_read_callback_fn(
+    zend_async_event_t *event,
+    zend_async_event_callback_t *callback,
+    void *result,
+    zend_object *exception)
+{
+    http_oom_scope_t oom_scope;
+    http_oom_scope_begin(&oom_scope);
+    http_connection_read_callback_run(event, callback, result, exception);
+    http_oom_scope_forgive(&oom_scope);
 }
 /* }}} */
 
@@ -3381,6 +3393,12 @@ static void http_connection_dispatch_request(http_connection_t *conn, http_reque
 }
 /* }}} */
 
+#ifdef PHP_WIN32
+__declspec(thread) bool http_bailout_caught = false;
+#else
+__thread bool http_bailout_caught = false;
+#endif
+
 /* {{{ http_handler_log_bailout
  *
  * Shared bailout-firewall logger. Called from H1/H2/H3 handler-entry
@@ -3392,7 +3410,9 @@ static void http_connection_dispatch_request(http_connection_t *conn, http_reque
  *      the longjmp (they're pemalloc'd, persistent globals).
  *   2. The PHP user-stack at the moment of the fatal — already printed
  *      by SAPI's php_error_cb when log_errors=1 / display_errors=stderr.
- *      No need to duplicate; we route via zend_error so SAPI handles it.
+ *      No need to duplicate; the line goes through PHP's error output, past
+ *      the user's error handler. With both settings off PHP prints neither
+ *      the fatal nor the line, so the line goes to stderr directly.
  *   3. The C-stack inside the server when the catch fired — nothing
  *      else captures this. Dump via backtrace(3) directly.
  */
@@ -3412,11 +3432,24 @@ void http_handler_log_bailout(const char *proto, const void *coroutine,
 #else
     const long tid = (long) syscall(SYS_gettid);
 #endif
-    zend_error(E_WARNING,
-               "[true-async-server] zend_bailout in %s handler: tid=%ld co=%p %s %s "
-               "— %s (at %s:%d)",
-               proto ? proto : "?", tid,
-               coroutine, m, u, cause, file, err_line);
+    http_oom_scope_t oom_scope;
+    http_oom_scope_begin(&oom_scope);
+
+    zend_string *const line = strpprintf(0,
+        "[true-async-server] zend_bailout in %s handler: tid=%ld co=%p %s %s "
+        "— %s (at %s:%d)",
+        proto ? proto : "?", tid,
+        coroutine, m, u, cause, file, err_line);
+
+    http_handler_log_warning(line);
+
+    if (!PG(log_errors) && !PG(display_errors)) {
+        fprintf(stderr, "%s\n", ZSTR_VAL(line));
+        fflush(stderr);
+    }
+
+    zend_string_release(line);
+    http_oom_scope_forgive(&oom_scope);
 
 #ifdef HAVE_EXECINFO_H
     /* execinfo.h is glibc-only. On musl (Alpine) and Windows the
@@ -3586,7 +3619,7 @@ void http_handler_coroutine_entry(void)
  * Handles response sending, request/response destruction, and
  * keep-alive re-arming.
  */
-void http_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+static void http_handler_coroutine_dispose_run(zend_coroutine_t *coroutine)
 {
     http1_request_ctx_t *ctx = (http1_request_ctx_t *)coroutine->extended_data;
 
@@ -3879,6 +3912,11 @@ void http_handler_coroutine_dispose(zend_coroutine_t *coroutine)
     }
 
     http_request_finalize(conn, ctx, should_continue);
+}
+
+void http_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+{
+    http_oom_scope_dispose(coroutine, http_handler_coroutine_dispose_run);
 }
 /* }}} */
 
