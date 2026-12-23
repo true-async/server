@@ -776,6 +776,21 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
     return 0;
 }
 
+void http_parser_drop_unread_body(http1_parser_t *parser)
+{
+    http_request_t *const req = parser->request;
+
+    if (EXPECTED(!parser->owns_request || req == NULL || !parser->dispatched
+                 || req->refcount > 1 || req->body_dropped)) {
+        return;
+    }
+
+    /* The body limit goes on from where the queue was. */
+    parser->refused_body_bytes = req->body_bytes_consumed + req->body_bytes_queued;
+    (void)http_body_stream_discard(req);
+    req->body_dropped = true;
+}
+
 static int on_body(llhttp_t* llhttp_parser, const char* at, size_t length)
 {
     http1_parser_t *parser = (http1_parser_t*)llhttp_parser->data;
@@ -789,13 +804,7 @@ static int on_body(llhttp_t* llhttp_parser, const char* at, size_t length)
         return 0;
     }
 
-    /* The handler has answered and nobody kept the request: what is left of the
-     * body has no reader, and the limit goes on from where the queue was. */
-    if (UNEXPECTED(parser->dispatched && req->refcount == 1 && !req->body_dropped)) {
-        parser->refused_body_bytes = req->body_bytes_consumed + req->body_bytes_queued;
-        (void)http_body_stream_discard(req);
-        req->body_dropped = true;
-    }
+    http_parser_drop_unread_body(parser);
 
     /* Nothing will read it (see http1_drop_body_headers_complete): counted
      * against the body limit, dropped. */

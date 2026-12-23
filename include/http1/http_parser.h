@@ -447,6 +447,12 @@ http_request_t* http_parser_get_request(const http1_parser_t *parser);
  * frees it. */
 void http_parser_clear_request(http1_parser_t *parser);
 
+/* Free what a streamed body has queued once the parser alone holds the request:
+ * the handler has answered and no code kept it, so nobody can read the queue.
+ * The rest of the body is then counted and dropped as it arrives. No-op while
+ * anyone else holds the request. */
+void http_parser_drop_unread_body(http1_parser_t *parser);
+
 /* Check if request is complete */
 static inline bool http_parser_is_complete(const http1_parser_t *parser)
 {

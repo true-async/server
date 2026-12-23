@@ -3910,13 +3910,13 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
     const bool framing_lost = ctx->stream_dead || ctx->close_delimited || ctx->file_body_failed;
     const bool request_received = ctx->request == NULL || ctx->request->complete;
 
-    if (EXPECTED(request_received)) {
-        /* Freed below; the parser would still ask it whether it is complete. */
-        if (conn->parser != NULL) {
-            http_parser_clear_request(conn->parser);
-        }
-    } else {
-        conn->request_draining = should_continue;
+    conn->request_draining = !request_received && should_continue;
+
+    /* Freed below; the parser would still ask it whether it is complete. A
+     * connection that closes parses no more of the body, but it may linger,
+     * and the parser's reference would keep the queue until the end of that. */
+    if (EXPECTED(!conn->request_draining) && conn->parser != NULL) {
+        http_parser_clear_request(conn->parser);
     }
 
     /* Tear down per-request state. Zvals + ctx are owned solely by
@@ -3933,6 +3933,10 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
     zval_ptr_dtor(&ctx->response_zv);
     ZVAL_UNDEF(&ctx->response_zv);
     efree(ctx);
+
+    if (UNEXPECTED(conn->request_draining)) {
+        http_parser_drop_unread_body(conn->parser);
+    }
 
     /* Reset per-request state. Do NOT clear read_buffer_len — any bytes
      * still sitting there belong to the next pipelined request (parser
