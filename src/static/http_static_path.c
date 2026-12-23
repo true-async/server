@@ -96,7 +96,9 @@ static inline int hex_value(const char c)
 
 /* Decoded literal '/' bytes are preserved — segment-level traversal
  * validation below relies on the separator being unambiguous. NUL
- * bytes (literal or %00) are rejected. */
+ * bytes (literal or %00) and a literal backslash are rejected. An encoded
+ * backslash is decoded and left to that validation, which refuses to name a
+ * file with it. */
 static http_static_path_result_t percent_decode(const char *src, const size_t src_len,
 												char *dst, const size_t dst_cap,
 												size_t *dst_len_out)
@@ -120,9 +122,8 @@ static http_static_path_result_t percent_decode(const char *src, const size_t sr
 			}
 
 			const unsigned char byte = (unsigned char)((hi << 4) | lo);
-			/* NUL ends C strings; backslash is a path separator on
-			 * Windows and would bypass the segment validator below. */
-			if (byte == 0 || byte == '\\') {
+			/* NUL ends C strings. */
+			if (byte == 0) {
 				return HTTP_STATIC_PATH_BAD_REQUEST;
 			}
 
@@ -159,13 +160,17 @@ static http_static_path_result_t percent_decode(const char *src, const size_t sr
  * fan-out). Tune if a real workload demands more. */
 #define HTTP_STATIC_PATH_MAX_SEGMENTS 256
 
-/* Reject empty / "." / ".." segments and apply the dotfile policy.
+/* Reject "." / ".." segments and apply the dotfile policy. A path with an
+ * empty segment or a backslash names no file, but the walk goes on, so that a
+ * traversal behind one is still refused. A backslash separates segments here on
+ * every platform: Windows would read it so.
  * `path` always starts with '/' so the leading separator is skipped. */
 static http_static_path_result_t validate_segments(const http_static_handler_t *mount,
 												   const char *path, const size_t path_len)
 {
 	size_t i = (path_len > 0 && path[0] == '/') ? 1 : 0;
 	size_t segment_count = 0;
+	bool names_file = true;
 
 	while (i < path_len) {
 		if (UNEXPECTED(++segment_count > HTTP_STATIC_PATH_MAX_SEGMENTS)) {
@@ -173,31 +178,34 @@ static http_static_path_result_t validate_segments(const http_static_handler_t *
 		}
 
 		const size_t seg_start = i;
-		while (i < path_len && path[i] != '/') {
+		while (i < path_len && path[i] != '/' && path[i] != '\\') {
 			i++;
 		}
 
 		const size_t seg_len = i - seg_start;
 		const char *seg = path + seg_start;
 
-		if (seg_len == 0) {
-			return HTTP_STATIC_PATH_BAD_REQUEST;
+		if (seg_len == 0 || (i < path_len && path[i] == '\\')) {
+			names_file = false;
 		}
 
+		const http_static_path_result_t refused =
+			EXPECTED(names_file) ? HTTP_STATIC_PATH_FORBIDDEN : HTTP_STATIC_PATH_BAD_REQUEST;
+
 		if (seg_len == 1 && seg[0] == '.') {
-			return HTTP_STATIC_PATH_FORBIDDEN;
+			return refused;
 		}
 
 		if (seg_len == 2 && seg[0] == '.' && seg[1] == '.') {
-			return HTTP_STATIC_PATH_FORBIDDEN;
+			return refused;
 		}
 
-		if (seg[0] == '.') {
+		if (seg_len > 0 && seg[0] == '.') {
 			if (mount->flags & HTTP_STATIC_FLAG_DOTFILES_DENY) {
-				return HTTP_STATIC_PATH_FORBIDDEN;
+				return refused;
 			}
 
-			if (mount->flags & HTTP_STATIC_FLAG_DOTFILES_IGNORE) {
+			if (names_file && (mount->flags & HTTP_STATIC_FLAG_DOTFILES_IGNORE)) {
 				return HTTP_STATIC_PATH_HIDE;
 			}
 			/* DOTFILES_ALLOW falls through. */
@@ -208,7 +216,12 @@ static http_static_path_result_t validate_segments(const http_static_handler_t *
 		}
 	}
 
-	return HTTP_STATIC_PATH_OK;
+	if (EXPECTED(names_file)) {
+		return HTTP_STATIC_PATH_OK;
+	}
+
+	return (mount->flags & HTTP_STATIC_FLAG_ON_MISSING_NEXT) != 0 ? HTTP_STATIC_PATH_NOT_A_FILE
+																  : HTTP_STATIC_PATH_BAD_REQUEST;
 }
 
 http_static_path_result_t

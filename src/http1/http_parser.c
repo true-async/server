@@ -25,6 +25,9 @@
 #include "formats/form_content_type.h"
 #include "http_request_form.h"
 #include "core/rate_limit_php.h"
+#ifdef HAVE_HTTP_SERVER_WEBSOCKET
+# include "websocket/ws_handshake.h"
+#endif
 
 #include <string.h>
 #ifndef PHP_WIN32
@@ -32,6 +35,7 @@
 #endif
 
 static void save_current_header(http1_parser_t *parser);
+static void parser_release_request(http1_parser_t *parser);
 static void http1_request_body_upgrade(http_request_t *req);
 
 /* Strict Content-Length parser per RFC 9110 §8.6 (Content-Length = 1*DIGIT)
@@ -89,13 +93,7 @@ static int on_message_begin(llhttp_t* llhttp_parser)
 {
     http1_parser_t *parser = (http1_parser_t*)llhttp_parser->data;
 
-    /* Reset request. owns_request==true means the previous on_headers_complete
-     * never fired (parse error) and we still own the request; destroy it.
-     * Otherwise the dispatched request may already have been freed by its
-     * handler and `parser->request` is dangling — we must not touch it. */
-    if (parser->owns_request && parser->request) {
-        http_request_destroy(parser->request);
-    }
+    parser_release_request(parser);
 
     parser->request = ecalloc(1, sizeof(http_request_t));
     parser->request->refcount = 1;
@@ -123,6 +121,7 @@ static int on_message_begin(llhttp_t* llhttp_parser)
     parser->host_seen_count = 0;
     parser->ct_seen_count = 0;
     parser->te_chunked_seen = false;
+    parser->continue_expected = false;
 
     return 0;
 }
@@ -269,6 +268,23 @@ static bool http1_host_value_valid(const char *v, size_t len)
     return true;
 }
 
+/* The whole field value is one token, whatever its case and the whitespace
+ * around it. */
+static bool http1_value_equals_token(const char *value, size_t value_len,
+                                     const char *token, const size_t token_len)
+{
+    while (value_len > 0 && (value[0] == ' ' || value[0] == '\t')) {
+        value++;
+        value_len--;
+    }
+
+    while (value_len > 0 && (value[value_len - 1] == ' ' || value[value_len - 1] == '\t')) {
+        value_len--;
+    }
+
+    return value_len == token_len && strncasecmp(value, token, token_len) == 0;
+}
+
 /* Helper: Save accumulated header to HashTable */
 static void save_current_header(http1_parser_t *parser)
 {
@@ -359,10 +375,18 @@ static void save_current_header(http1_parser_t *parser)
             parser->parse_error = HTTP_PARSE_ERR_MALFORMED;
             return;
         }
-        if (strncasecmp(ZSTR_VAL(value), "chunked", 7) == 0) {
-            req->chunked = true;
-            parser->te_chunked_seen = true;
+        /* Chunked, once, is the only coding the server decodes. llhttp refuses
+         * a list that does not end in it; "gzip, chunked" would hand the
+         * application a body still compressed. */
+        if (UNEXPECTED(parser->te_chunked_seen
+                       || !http1_value_equals_token(ZSTR_VAL(value), ZSTR_LEN(value),
+                                                    ZEND_STRL("chunked")))) {
+            parser->parse_error = HTTP_PARSE_ERR_MALFORMED;
+            return;
         }
+
+        req->chunked = true;
+        parser->te_chunked_seen = true;
     } else if (zend_string_equals_literal(name, "host")) {
         /* RFC 9112 §3.2 / RFC 9110 §7.2: exactly one Host, and its value
          * is host[:port] with no userinfo, path, or comma-joined list.
@@ -462,6 +486,20 @@ static int http1_drop_body_headers_complete(http1_parser_t *parser, http_request
 static http_log_state_t *parser_log_state(const http1_parser_t *parser)
 {
     return parser->conn != NULL ? parser->conn->log_state : NULL;
+}
+
+/* RFC 9110 §10.1.1: the client waits for a 100 before it sends the body. Not
+ * asked for by HTTP/1.0, and not given to a body that is over the limit. */
+static bool http1_expects_continue(const http1_parser_t *parser, const http_request_t *req)
+{
+    const zval *const expect = zend_hash_str_find(req->headers, ZEND_STRL("expect"));
+
+    return expect != NULL && Z_TYPE_P(expect) == IS_STRING
+        && req->http_minor >= 1
+        && (req->chunked
+            || (req->content_length > 0 && req->content_length <= parser->max_body_size))
+        && http1_value_equals_token(Z_STRVAL_P(expect), Z_STRLEN_P(expect),
+                                    ZEND_STRL("100-continue"));
 }
 
 static int on_headers_complete(llhttp_t* llhttp_parser)
@@ -589,6 +627,19 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
 
     http_request_classify_protocols(req);
 
+#ifdef HAVE_HTTP_SERVER_WEBSOCKET
+    const bool websocket_requested = ws_handshake_is_requested(req);
+#else
+    const bool websocket_requested = false;
+#endif
+
+    /* llhttp takes any Upgrade with Connection: upgrade for the end of HTTP on
+     * the connection and stops there, which would leave the next request
+     * unread. */
+    if (!websocket_requested) {
+        llhttp_parser->upgrade = 0;
+    }
+
     /* Rate limit verdict for a method static never serves, taken before the
      * body: a refused upload is read and dropped rather than buffered or
      * written to disk, and the dispatch site sends the stored 429 and counts
@@ -604,10 +655,10 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
         }
 
 #ifdef HAVE_HTTP_SERVER_WEBSOCKET
-        /* The upgrade path claims every request with an Upgrade header and
-         * answers it without the body (405, 426, 400, or a 101 whose check
-         * runs there): the body is dropped and no verdict is taken. */
-        if (zend_hash_str_exists(req->headers, "upgrade", sizeof("upgrade") - 1)) {
+        /* The upgrade path claims every request for a WebSocket and answers
+         * it without the body (405, 426, 400, or a 101 whose check runs
+         * there): the body is dropped and no verdict is taken. */
+        if (websocket_requested) {
             return http1_drop_body_headers_complete(parser, req);
         }
 #endif
@@ -698,6 +749,8 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
         http_request_parse_trace_context(req);
     }
 
+    parser->continue_expected = http1_expects_continue(parser, req);
+
     /* Defer dispatch to on_message_complete for buffered bodies so the
      * handler always sees the full body in $req->getBody() — TCP-level
      * fragmentation would otherwise run the handler against a partial
@@ -713,7 +766,9 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
      * request on a mid-stream parse error (e.g. chunked body cap hit
      * between headers-complete and message-complete). */
     if (parser->dispatch_cb != NULL && req->body_streaming) {
-        parser->owns_request = false;
+        /* The handler may answer and be gone before the body ends, and the
+         * parser writes into the request to the end: it keeps a reference. */
+        http_request_addref(req);
         parser->dispatched = true;
         parser->dispatch_cb(parser->conn, req);
     }
@@ -721,16 +776,35 @@ static int on_headers_complete(llhttp_t* llhttp_parser)
     return 0;
 }
 
+void http_parser_drop_unread_body(http1_parser_t *parser)
+{
+    http_request_t *const req = parser->request;
+
+    if (EXPECTED(!parser->owns_request || req == NULL || !parser->dispatched
+                 || req->refcount > 1 || req->body_dropped)) {
+        return;
+    }
+
+    /* The body limit goes on from where the queue was. */
+    parser->refused_body_bytes = req->body_bytes_consumed + req->body_bytes_queued;
+    (void)http_body_stream_discard(req);
+    req->body_dropped = true;
+}
+
 static int on_body(llhttp_t* llhttp_parser, const char* at, size_t length)
 {
     http1_parser_t *parser = (http1_parser_t*)llhttp_parser->data;
     http_request_t *req = parser->request;
+
+    parser->continue_expected = false;
 
     /* Dispatch failed at on_headers_complete and severed parser->request
      * (see on_message_complete). Drop the chunk — the conn is going down. */
     if (UNEXPECTED(req == NULL)) {
         return 0;
     }
+
+    http_parser_drop_unread_body(parser);
 
     /* Nothing will read it (see http1_drop_body_headers_complete): counted
      * against the body limit, dropped. */
@@ -895,7 +969,8 @@ static int on_message_complete(llhttp_t* llhttp_parser)
     http_request_wake_body_waiters(req);
 
     /* Hand off ownership at message-complete for every not-yet-handed
-     * path: the async dispatch_cb branch (buffered handler runs here so
+     * path (a streamed request is handed over already, and the parser lets
+     * its reference go with http_parser_clear_request): the async dispatch_cb branch (buffered handler runs here so
      * $req->getBody() is fully populated) AND the sync caller branch
      * (http_parse_request reads parser->request via
      * http_parser_get_request after execute returns; parser_pool_return
@@ -1009,7 +1084,7 @@ http_request_t* http_parser_get_request(const http1_parser_t *parser)
 
 void http_parser_clear_request(http1_parser_t *parser)
 {
-    parser->request = NULL;
+    parser_release_request(parser);
 }
 
 void http_parser_attach(http1_parser_t *parser,
@@ -1020,12 +1095,17 @@ void http_parser_attach(http1_parser_t *parser,
     parser->dispatch_cb = dispatch_cb;
 }
 
-/* Destroy the request the parser still owns — owns_request is set when a
- * parse error fires before on_headers_complete hands the request off —
- * and clear the slot. Shared by destroy and reset_for_reuse. */
+/* Let go of the request: the whole of it when a parse error came before the
+ * hand-over, the parser's reference when its body was still arriving after it,
+ * nothing for a request handed over complete. Code that kept a request whose
+ * body will not come to its end reads an error instead of waiting. */
 static void parser_release_request(http1_parser_t *parser)
 {
     if (parser->owns_request && parser->request) {
+        if (UNEXPECTED(parser->dispatched && !parser->request->complete)) {
+            http_body_stream_error(parser->request);
+        }
+
         http_request_destroy(parser->request);
     }
 
@@ -1278,6 +1358,7 @@ void http_parser_reset_for_reuse(http1_parser_t *parser)
     /* Reset state */
     parser->in_header_value = false;
     parser->paused = false;
+    parser->continue_expected = false;
     parser->body_offset = 0;
     parser->total_headers_size = 0;
     parser->chunk_extensions_size = 0;

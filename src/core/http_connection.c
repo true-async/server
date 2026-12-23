@@ -405,6 +405,7 @@ void http_connection_linger_begin(http_connection_t *conn)
     conn->read_buffer_len = 0;
     conn->keep_alive = false;
     conn->linger_until_ms = ZEND_ASYNC_NOW() + HTTP_LINGER_MAX_MS;
+    conn->deferred_deadline_ms = 0;
     conn->deadline_ms = http_connection_linger_next_deadline(conn);
 
     /* The drain reads what the peer is still sending; a read paused on a full
@@ -632,6 +633,7 @@ void http_connection_destroy(http_connection_t *conn)
 
             conn->out_writev_user_cb   = NULL;
             conn->out_writev_user_data = NULL;
+            conn->out_slices           = NULL;
             user_cb(user_data, io);
         }
 
@@ -1040,6 +1042,14 @@ static void http_write_timer_cb_fn(zend_async_event_t *event,
     async_plain_event_fire(conn->out_idle_event);
     async_plain_event_fire(conn->out_drain_event);
 
+#ifdef HAVE_OPENSSL
+    /* The ciphertext in flight sits in the session's own ring, so the destroy
+     * below waits for its completion. */
+    if (conn->tls != NULL) {
+        http_connection_tls_abandon_send(conn);
+    }
+#endif
+
     /* The close belongs to the destroy, and only there: it is the one path that
      * pairs the close with the dispose the reactor needs to free the handle. It
      * force-fails the write in flight too — closing the io marks any pending
@@ -1114,6 +1124,11 @@ static void http_write_timer_stop(http_connection_t *conn)
     conn->write_timer->stop(conn->write_timer);
 }
 
+void http_connection_stop_write_deadline(http_connection_t *conn)
+{
+    http_write_timer_stop(conn);
+}
+
 static void http_write_timer_dispose(http_connection_t *conn)
 {
     if (conn->write_timer_cb != NULL) {
@@ -1143,6 +1158,88 @@ static void http_connection_note_inbound_h2(http_connection_t *conn)
         conn->deadline_ms = ZEND_ASYNC_NOW() + conn->read_timeout_ms;
     }
 }
+
+/* {{{ HTTP/1 connection deadline.
+ *
+ * One timeout per phase, see deadline_ms. A deadline that ran while a response
+ * was leaving would end the connection under it, so the start waits for the
+ * output to run dry; what is stamped then is a whole timeout from that moment. */
+static bool out_tail_idle(const http_connection_t *conn);
+
+static bool http1_output_busy(const http_connection_t *conn)
+{
+#ifdef HAVE_OPENSSL
+    if (conn->tls != NULL) {
+        return http_connection_tls_output_busy(conn);
+    }
+#endif
+
+    return !out_tail_idle(conn);
+}
+
+static void http1_deadline_start(http_connection_t *conn, const uint32_t timeout_ms)
+{
+    const bool deferred = timeout_ms > 0 && http1_output_busy(conn);
+
+    conn->deferred_deadline_ms = deferred ? timeout_ms : 0;
+    conn->deadline_ms = (deferred || timeout_ms == 0) ? 0 : ZEND_ASYNC_NOW() + timeout_ms;
+}
+
+/* A request is being handled. Called where the handler pins the connection and
+ * nowhere earlier: until then the deadline is what ends a connection whose
+ * dispatch came to nothing. */
+static void http1_deadline_suspend(http_connection_t *conn)
+{
+    conn->awaiting_request = false;
+    conn->deferred_deadline_ms = 0;
+    conn->deadline_ms = 0;
+}
+
+void http1_deadline_note_request_bytes(http_connection_t *conn)
+{
+    if (EXPECTED(!conn->awaiting_request)) {
+        return;
+    }
+
+    conn->awaiting_request = false;
+    http1_deadline_start(conn, conn->read_timeout_ms);
+}
+
+bool http1_finish_draining(http_connection_t *conn)
+{
+    if (EXPECTED(!conn->request_draining)) {
+        return false;
+    }
+
+    conn->request_draining = false;
+    http_parser_clear_request(conn->parser);
+    conn->awaiting_request = true;
+    http1_deadline_start(conn, conn->keepalive_timeout_ms);
+
+    return true;
+}
+
+bool http1_abandon_draining(http_connection_t *conn)
+{
+    if (EXPECTED(!conn->request_draining)) {
+        return false;
+    }
+
+    conn->parse_error_handled = 1;
+    conn->keep_alive = false;
+    /* The answer may still be unread. */
+    http_connection_linger_begin(conn);
+
+    return true;
+}
+
+void http1_deadline_note_output_idle(http_connection_t *conn)
+{
+    if (conn->deferred_deadline_ms > 0) {
+        http1_deadline_start(conn, conn->deferred_deadline_ms);
+    }
+}
+/* }}} */
 
 /* {{{ http_connection_handle_read_completion
  *
@@ -1180,6 +1277,8 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
      * on_headers_complete — at that point a handler coroutine is
      * enqueued. llhttp pauses at on_message_complete so any pipelined
      * bytes that follow stay in our buffer for the next request. */
+    http1_deadline_note_request_bytes(conn);
+
     size_t consumed = 0;
     const int result = conn->strategy->feed(
         conn->strategy, conn, conn->read_buffer, conn->read_buffer_len, &consumed);
@@ -1240,12 +1339,14 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
             return false;
         }
 
-        if (conn->parser != NULL) {
+        if (conn->parser != NULL && !http1_abandon_draining(conn)) {
             (void)http_connection_emit_parse_error(conn, conn->parser);
         }
         *should_destroy_out = true;
         return false;
     }
+
+    http1_connection_send_continue(conn);
 
     /* Shift any unconsumed bytes (pipelined tail) down to the buffer
      * start so the next feed sees them at offset 0. */
@@ -1263,6 +1364,11 @@ static bool http_connection_handle_read_completion(http_connection_t *conn,
      * read callback buffers further bytes without parsing — handler
      * dispose drains the pipelined tail before clearing the flag. */
     if (conn->parser && http_parser_is_complete(conn->parser)) {
+        if (http1_finish_draining(conn)) {
+            return conn->read_buffer_len == 0
+                || http_connection_handle_read_completion(conn, should_destroy_out);
+        }
+
         conn->request_in_flight = true;
         return false;
     }
@@ -2097,7 +2203,13 @@ static bool out_tail_idle(const http_connection_t *conn)
  * while the flag is still set. */
 static void out_signal_idle(http_connection_t *conn)
 {
-    if (conn->out_idle_event != NULL && out_tail_idle(conn)) {
+    if (!out_tail_idle(conn)) {
+        return;
+    }
+
+    http1_deadline_note_output_idle(conn);
+
+    if (conn->out_idle_event != NULL) {
         async_plain_event_fire(conn->out_idle_event);
     }
 }
@@ -2172,6 +2284,174 @@ void http_connection_absorb_write_verdict(http_connection_t *conn, const zend_as
     }
 }
 
+/* {{{ Sliced writes.
+ *
+ * One write completes when its last byte is in the kernel, so the write
+ * deadline of a large body would time the whole transfer and cut a peer that
+ * reads steadily but takes longer than write_timeout. A large HTTP/1 write goes
+ * out in slices instead, each with a deadline of its own.
+ *
+ * The slice is small enough for a slow peer: 128 KiB in a 30 s timeout asks for
+ * 4.4 KB/s. It costs one pass of the event loop. */
+#define HTTP_OUT_SLICE_BYTES (128u * 1024u)
+#define HTTP_OUT_SLICE_IOV   4
+
+typedef struct http_out_slices_s {
+    zend_async_io_write_free_cb_t free_cb;
+    void                         *user_data;
+    size_t                        slice_len;   /* the slice in flight */
+    size_t                        offset;      /* into iov[index] */
+    unsigned                      count;
+    unsigned                      index;       /* first buffer not fully submitted */
+    zend_async_buf_t              iov[1];      /* over-allocated to count */
+} http_out_slices_t;
+
+static void http_send_batched_writev_completion_cb(void *data, zend_async_io_t *io);
+
+static bool out_wants_slices(const http_connection_t *conn, const size_t len)
+{
+    return UNEXPECTED(len > HTTP_OUT_SLICE_BYTES)
+        && conn->protocol_type == HTTP_PROTOCOL_HTTP1 && conn->write_timeout_ms > 0;
+}
+
+static void out_slices_release(void *data, zend_async_io_t *io)
+{
+    http_out_slices_t *const slices = (http_out_slices_t *)data;
+
+    if (slices->free_cb != NULL) {
+        slices->free_cb(slices->user_data, io);
+    }
+
+    efree(slices);
+}
+
+/* Submits the next slice. False when nothing is left or the submit failed,
+ * which latches write_failed; the caller then finishes the write. */
+static bool out_slices_submit_next(http_connection_t *conn)
+{
+    http_out_slices_t *const slices = conn->out_slices;
+    zend_async_buf_t iov[HTTP_OUT_SLICE_IOV];
+    unsigned iov_count = 0;
+    size_t room = HTTP_OUT_SLICE_BYTES;
+
+    while (room > 0 && iov_count < HTTP_OUT_SLICE_IOV && slices->index < slices->count) {
+        const zend_async_buf_t *const buf = &slices->iov[slices->index];
+        const size_t rest = buf->len - slices->offset;
+        const size_t taken = rest < room ? rest : room;
+
+        if (taken > 0) {
+            iov[iov_count].base = buf->base + slices->offset;
+            iov[iov_count].len = taken;
+            iov_count++;
+            room -= taken;
+            slices->offset += taken;
+        }
+
+        if (slices->offset == buf->len) {
+            slices->index++;
+            slices->offset = 0;
+        }
+    }
+
+    if (iov_count == 0) {
+        return false;
+    }
+
+    slices->slice_len = HTTP_OUT_SLICE_BYTES - room;
+    http_connection_arm_write_deadline(conn);
+
+    conn->out_slice_submitting = true;
+    const zend_async_io_req_t *const req = ZEND_ASYNC_IO_WRITEV_EX(
+        conn->io, iov, iov_count, http_send_batched_writev_completion_cb, conn);
+    conn->out_slice_submitting = false;
+
+    if (UNEXPECTED(req == NULL)) {
+        http_absorb_io_submission_exception(conn, __func__);
+        conn->write_failed = true;
+        return false;
+    }
+
+    return true;
+}
+
+/* Starts a sliced write; out_in_flight and out_in_flight_bytes are set. As with
+ * a submit the reactor refuses, a failure has run the completion, which may
+ * have destroyed the connection. */
+static bool out_slices_begin(http_connection_t *conn, const zend_async_buf_t *iov,
+                             const unsigned iov_count, zend_async_io_write_free_cb_t free_cb,
+                             void *user_data)
+{
+    http_out_slices_t *const slices =
+        emalloc(offsetof(http_out_slices_t, iov) + iov_count * sizeof(*iov));
+
+    slices->free_cb = free_cb;
+    slices->user_data = user_data;
+    slices->slice_len = 0;
+    slices->offset = 0;
+    slices->count = iov_count;
+    slices->index = 0;
+    memcpy(slices->iov, iov, iov_count * sizeof(*iov));
+
+    conn->out_slices = slices;
+    conn->out_writev_user_cb = out_slices_release;
+    conn->out_writev_user_data = slices;
+
+    if (EXPECTED(out_slices_submit_next(conn))) {
+        return true;
+    }
+
+    http_send_batched_writev_completion_cb(conn, conn->io);
+    return false;
+}
+
+static void out_tail_buf_free(void *data, zend_async_io_t *io)
+{
+    (void)io;
+    efree(data);
+}
+/* }}} */
+
+static void http_send_batched_completion_cb(void *data, zend_async_io_t *io);
+
+/* Sends the coalesced tail behind the write that has just completed;
+ * out_in_flight stays set, so the chain goes on. False when there is no tail.
+ * True may mean the submit failed, and then the connection may be gone. */
+static bool out_submit_tail(http_connection_t *conn)
+{
+    if (conn->out_pending_len == 0) {
+        return false;
+    }
+
+    char *const tail_buf = conn->out_pending_buf;
+    const size_t tail_len = conn->out_pending_len;
+    conn->out_pending_buf = NULL;
+    conn->out_pending_len = 0;
+    conn->out_pending_cap = 0;
+    conn->out_in_flight_bytes = tail_len;
+
+    if (out_wants_slices(conn, tail_len)) {
+        const zend_async_buf_t iov = { .base = tail_buf, .len = tail_len };
+
+        if (EXPECTED(out_slices_begin(conn, &iov, 1, out_tail_buf_free, tail_buf))) {
+            out_signal_drain(conn);
+        }
+
+        return true;
+    }
+
+    http_connection_arm_write_deadline(conn);
+    const zend_async_io_req_t *const req = ZEND_ASYNC_IO_WRITE_EX(
+        conn->io, tail_buf, tail_len, http_send_batched_completion_cb);
+
+    if (UNEXPECTED(req == NULL)) {
+        http_send_batched_submit_failed(conn, __func__);
+    } else {
+        out_signal_drain(conn);
+    }
+
+    return true;
+}
+
 static void http_send_batched_completion_cb(void *data, zend_async_io_t *io)
 {
     efree(data);
@@ -2184,56 +2464,11 @@ static void http_send_batched_completion_cb(void *data, zend_async_io_t *io)
 
     http_connection_absorb_write_verdict(conn, io);
 
-    if (conn->out_pending_len > 0) {
-        char  *next_buf = conn->out_pending_buf;
-        size_t next_len = conn->out_pending_len;
-        conn->out_pending_buf = NULL;
-        conn->out_pending_len = 0;
-        conn->out_pending_cap = 0;
-        conn->out_in_flight_bytes = next_len;
-        /* out_in_flight stays true — chain continues. */
-        http_connection_arm_write_deadline(conn);
-        zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
-            conn->io, next_buf, next_len, http_send_batched_completion_cb);
-
-        if (UNEXPECTED(req == NULL)) {
-            http_send_batched_submit_failed(conn, __func__);
-        } else {
-            out_signal_drain(conn);
-        }
-
+    if (out_submit_tail(conn)) {
         return;
     }
 
     http_send_batched_finish(conn);
-}
-
-/* Drain pending-buf tail via the regular efree completion chain. Shared by
- * the zstr-batched completion (which can't reuse the efree cb directly —
- * its data pointer is a zstr->val, not an emalloc'd buffer). */
-static bool h1_batched_drain_pending(http_connection_t *conn)
-{
-    if (conn->out_pending_len == 0) {
-        return false;
-    }
-
-    char  *next_buf = conn->out_pending_buf;
-    const size_t next_len = conn->out_pending_len;
-    conn->out_pending_buf = NULL;
-    conn->out_pending_len = 0;
-    conn->out_pending_cap = 0;
-    conn->out_in_flight_bytes = next_len;
-
-    http_connection_arm_write_deadline(conn);
-    zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
-        conn->io, next_buf, next_len, http_send_batched_completion_cb);
-
-    if (UNEXPECTED(req == NULL)) {
-        http_send_batched_submit_failed(conn, __func__);
-        return false;
-    }
-
-    return true;
 }
 
 static void http_send_batched_zstr_completion_cb(void *data, zend_async_io_t *io)
@@ -2249,7 +2484,7 @@ static void http_send_batched_zstr_completion_cb(void *data, zend_async_io_t *io
 
     http_connection_absorb_write_verdict(conn, io);
 
-    if (h1_batched_drain_pending(conn)) {
+    if (out_submit_tail(conn)) {
         return;
     }
 
@@ -2338,7 +2573,23 @@ static void http_send_batched_writev_completion_cb(void *data, zend_async_io_t *
 
     http_connection_t *conn = (http_connection_t *)data;
 
+    /* A slice the reactor refused: out_slices_submit_next reports it. */
+    if (UNEXPECTED(conn->out_slice_submitting)) {
+        return;
+    }
+
     http_connection_absorb_write_verdict(conn, io);
+
+    if (conn->out_slices != NULL) {
+        conn->out_in_flight_bytes -= conn->out_slices->slice_len;
+
+        if (!conn->write_failed && out_slices_submit_next(conn)) {
+            out_signal_drain(conn);
+            return;
+        }
+
+        conn->out_slices = NULL;
+    }
 
     /* User release first; pulled to a local so a re-entrant emit sees cleared slot. */
     zend_async_io_write_free_cb_t user_cb = conn->out_writev_user_cb;
@@ -2350,23 +2601,7 @@ static void http_send_batched_writev_completion_cb(void *data, zend_async_io_t *
         user_cb(user_data, io);
     }
 
-    if (conn->out_pending_len > 0) {
-        char  *next_buf = conn->out_pending_buf;
-        size_t next_len = conn->out_pending_len;
-        conn->out_pending_buf = NULL;
-        conn->out_pending_len = 0;
-        conn->out_pending_cap = 0;
-        conn->out_in_flight_bytes = next_len;
-        http_connection_arm_write_deadline(conn);
-        zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
-            conn->io, next_buf, next_len, http_send_batched_completion_cb);
-
-        if (UNEXPECTED(req == NULL)) {
-            http_send_batched_submit_failed(conn, __func__);
-        } else {
-            out_signal_drain(conn);
-        }
-
+    if (out_submit_tail(conn)) {
         return;
     }
 
@@ -2405,14 +2640,19 @@ bool http_connection_send_batched_writev(http_connection_t *conn,
     }
 
     /* No write in flight — submit WRITEV_EX directly (zero-copy iov). */
-    conn->out_writev_user_cb   = free_cb;
-    conn->out_writev_user_data = user_data;
     conn->out_in_flight = true;
     conn->out_in_flight_bytes = 0;
 
     for (unsigned i = 0; i < niov; i++) {
         conn->out_in_flight_bytes += iov[i].len;
     }
+
+    if (out_wants_slices(conn, conn->out_in_flight_bytes)) {
+        return out_slices_begin(conn, iov, niov, free_cb, user_data);
+    }
+
+    conn->out_writev_user_cb   = free_cb;
+    conn->out_writev_user_data = user_data;
 
     http_connection_arm_write_deadline(conn);
 
@@ -2541,6 +2781,43 @@ bool http_connection_send(http_connection_t *conn, const char *data, const size_
 #endif
 
     return http_connection_send_raw(conn, data, len);
+}
+/* }}} */
+
+/* {{{ http1_connection_send_continue — contract in the internal header. */
+void http1_connection_send_continue(http_connection_t *conn)
+{
+    static const char response[] = "HTTP/1.1 100 Continue\r\n\r\n";
+    const size_t len = sizeof(response) - 1;
+
+    if (EXPECTED(conn->parser == NULL || !conn->parser->continue_expected)) {
+        return;
+    }
+
+    conn->parser->continue_expected = false;
+
+    if (UNEXPECTED(conn->retired)) {
+        return;
+    }
+
+    /* With a streamed body the request is dispatched already. Its coroutine has
+     * not run yet, so the 100 still goes first; without one a static mount is
+     * sending the file by now. */
+    if (conn->current_request != NULL && conn->current_request->coroutine == NULL) {
+        return;
+    }
+
+    /* A 100 that cannot be queued is left out: the client goes on without it. */
+#ifdef HAVE_OPENSSL
+    if (conn->tls != NULL) {
+        (void)http_connection_tls_try_push(conn, response, len);
+        return;
+    }
+#endif
+
+    char *const owned = emalloc(len);
+    memcpy(owned, response, len);
+    (void)http_connection_send_batched(conn, owned, len);
 }
 /* }}} */
 
@@ -2814,6 +3091,7 @@ static void h1_static_on_hard_zero_armed(void *user)
      * the drop in h1_static_on_static_done. Mirrors the bracket the
      * coroutine path puts around its handler invocation. */
     conn->handler_refcount++;
+    http1_deadline_suspend(conn);
     conn->state = CONN_STATE_PROCESSING;
     http_server_on_request_dispatch(conn->counters);
 }
@@ -3097,6 +3375,7 @@ static void http_connection_dispatch_request(http_connection_t *conn, http_reque
      * memory has been reused (the 065-tls-pipelining flake).
      * Decrement is at the tail of http_handler_coroutine_dispose. */
     conn->handler_refcount++;
+    http1_deadline_suspend(conn);
 
     ZEND_ASYNC_ENQUEUE_COROUTINE(coroutine);
 }
@@ -3629,6 +3908,16 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
      * last: there the peer reads to EOF, so a second response would arrive as
      * the first one's last bytes. Read below, before ctx is freed. */
     const bool framing_lost = ctx->stream_dead || ctx->close_delimited || ctx->file_body_failed;
+    const bool request_received = ctx->request == NULL || ctx->request->complete;
+
+    conn->request_draining = !request_received && should_continue;
+
+    /* Freed below; the parser would still ask it whether it is complete. A
+     * connection that closes parses no more of the body, but it may linger,
+     * and the parser's reference would keep the queue until the end of that. */
+    if (EXPECTED(!conn->request_draining) && conn->parser != NULL) {
+        http_parser_clear_request(conn->parser);
+    }
 
     /* Tear down per-request state. Zvals + ctx are owned solely by
      * this finalize; no other path looks at them after the caller
@@ -3645,6 +3934,10 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
     ZVAL_UNDEF(&ctx->response_zv);
     efree(ctx);
 
+    if (UNEXPECTED(conn->request_draining)) {
+        http_parser_drop_unread_body(conn->parser);
+    }
+
     /* Reset per-request state. Do NOT clear read_buffer_len — any bytes
      * still sitting there belong to the next pipelined request (parser
      * paused at on_message_complete and we shifted the tail to offset
@@ -3658,17 +3951,22 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
         : CONN_STATE_CLOSING;
 
     /* Reset the conn deadline for the next phase. Going into keep-
-     * alive idle wait → keepalive_timeout_ms ahead. Going to close →
-     * 0 (the close path destroys this conn directly; the watchdog
-     * doesn't need to revisit). ZEND_ASYNC_NOW() reads cached loop
-     * time — no syscall on the hot path.
+     * alive idle wait → keepalive_timeout_ms once the response is out.
+     * Going to close → 0 (the close path destroys this conn directly;
+     * the watchdog doesn't need to revisit). ZEND_ASYNC_NOW() reads
+     * cached loop time — no syscall on the hot path.
+     *
+     * After an answer that came before the end of the request, the bytes
+     * that follow are the rest of its body and not the next request, so
+     * they do not end the wait.
      *
      * A lingering close is the exception: there the field already carries the
      * drain's own deadline, and the watchdog is what ends the drain, so zeroing
      * it here would close the connection the moment this response is written —
      * which is the abrupt close the drain exists to avoid. */
-    if (should_continue && conn->keepalive_timeout_ms > 0) {
-        conn->deadline_ms = ZEND_ASYNC_NOW() + conn->keepalive_timeout_ms;
+    if (should_continue) {
+        conn->awaiting_request = request_received;
+        http1_deadline_start(conn, conn->keepalive_timeout_ms);
     } else if (!conn->linger_close) {
         conn->deadline_ms = 0;
     }

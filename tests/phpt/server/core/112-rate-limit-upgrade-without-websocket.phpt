@@ -1,19 +1,16 @@
 --TEST--
-Rate limit (#414): without WebSocket support a POST carrying Upgrade is judged before its body like any other POST
+Rate limit (#414): a POST whose Upgrade offers no WebSocket is judged before its body like any other POST
 --EXTENSIONS--
 true_async_server
 true_async
---SKIPIF--
-<?php
-if (class_exists('TrueAsync\WebSocket')) die('skip needs a build without WebSocket (core/109 covers this one)');
-?>
 --INI--
 upload_tmp_dir={PWD}/tmp-112
 --FILE--
 <?php
-/* Without WebSocket support no upgrade path claims a request, so a POST with
- * an Upgrade header is an ordinary POST: it is judged when its headers end,
- * and once over the limit its multipart body is dropped unread, no
+/* The upgrade path claims a request that offers a WebSocket and no other
+ * (core/109 has that one), so a POST that offers something else is an
+ * ordinary POST, in a build without WebSocket too: it is judged when its
+ * headers end, and once over the limit its multipart body is dropped unread, no
  * temporary file appears, and the answer is 429. */
 
 use TrueAsync\HttpServer;

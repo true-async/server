@@ -7054,6 +7054,12 @@ static void http_server_teardown(http_server_object *server)
     worker_inbox_cancel_pending(server->worker_inbox);
     response_delivery_owner_close(worker_inbox_delivery_owner(server->worker_inbox));
     http_log_server_stop(&server->log_state);
+
+    /* A connection whose handler is still unwinding outlives the config. */
+    for (http_connection_t *c = server->conn_arena.alive_head; c != NULL; c = c->next_conn) {
+        c->config = NULL;
+    }
+
     zval_ptr_dtor(&server->config);
     /* http_server_get_config tests the type: left IS_OBJECT, the freed config
      * would reach every reader of an object that outlives its teardown. */

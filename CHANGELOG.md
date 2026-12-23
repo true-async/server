@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **On HTTP/1 the deadline of a connection ran on while a request was handled and answered.** The next request on a kept connection inherited the keep-alive deadline (5 s by default): an upload that took longer was cut, and so was a TLS response, on a fresh connection once the read timeout (30 s) had passed. With a read timeout of 2 s and a keep-alive of 1 s, `tls/022` gets 7389184 of the 8388608 bytes of a file before and all of them after, and `h1/083` loses a 2.2 s upload before. Now the read timeout covers the receiving of a request, the keep-alive timeout the wait between requests, and neither runs in between. The read timeout stays a limit on the whole request, so trickled bytes buy no time.
+- **Over TLS on HTTP/1 a client that stopped reading kept its connection and its handler for good, and one that left in the middle of a file kept the connection.** `setWriteTimeout()` ends the first now; `tls/023` counts 4 connections after three times the write timeout before and 0 after.
+- **`setWriteTimeout()` cut a `setBody()` response over plaintext HTTP/1 that a slow client was still reading.** It timed the whole response, as one write: with a timeout of 1 s a client that takes 3 s over 25165824 bytes got 11348398 of them. It now ends a client that takes nothing for that long, as over TLS. Evidence: `h1/084`.
+- **A static mount with `on_missing: Next` answered 400 to application URLs with an empty segment or an encoded backslash**, such as `/proxy/https://example.com/` or `/App%5CModels`. No file has such a name, so the request goes to PHP now. Traversal, NUL, malformed escapes and dotfiles under `DENY` are refused in such a path too, and a mount without `Next` answers 400 as before. Evidence: `static/029`.
+- **A symlink to a small file under `StaticSymlinks::FOLLOW` or `OWNER_MATCH` was served once and then got 404** for as long as the open-file cache held it. Evidence: `static/030`, 1 of 3 requests served before, 3 of 3 after.
+- **`Transfer-Encoding: gzip, chunked` was accepted and the body handed to the handler still compressed.** Anything but one `chunked` is answered 400 now, as other unknown codings already were. Evidence: `h1/085`.
+- **`Expect: 100-continue` was never answered on HTTP/1**, so a client waited out its own timeout before each upload, 1 s in curl. Evidence: `h1/086`.
+- **With body streaming on, a handler that answered before the upload ended left the HTTP/1 parser writing into the freed request.** AddressSanitizer reports a use after free in `on_body` for `h1/088` and `tls/024`. The next request on the connection got a 413 it had not earned or no answer at all, and a fault in the rest of the body brought a second response after the first. The parser now keeps the request until the body is over: the rest is dropped within `setMaxBodySize()`, the requests behind it are served, and a coroutine that kept the request reads the body on, or gets an exception when the client leaves. HTTP/2 was not affected.
+- **A handler cancelled because its server was freed read the freed `HttpServerConfig` when its response was compressed**, for example in a pool worker that ended by a fatal error. AddressSanitizer reports it in `core/130` before and not after.
+- **A plaintext request that offered `Upgrade: h2c` was refused with 426, or with 400 or 405 beside a WebSocket handler**, although Java's `HttpClient` and `curl --http2` send that by default. Only an `Upgrade` that lists `websocket`, with `Connection: upgrade`, goes to the WebSocket path now. Any other offer is ignored and the request served over HTTP/1.1, and it counts against the rate limits like any request; `Upgrade: websocket` without `Connection: upgrade` is an ordinary request too. Evidence: `h1/087`.
+
 ## [1.1.1] - 2026-12-22
 
 ### Fixed

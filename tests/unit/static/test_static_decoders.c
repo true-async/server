@@ -660,6 +660,55 @@ static void test_path_resolve_segment_edges(void **state)
 	free_test_handler(h);
 }
 
+/* Under on_missing Next a well-formed path that names no file has a verdict of
+ * its own, because the application gets it. A path that is also malformed, or
+ * climbs, or is refused by the dotfile policy must not be reported as one. */
+static void test_path_resolve_unservable_under_next(void **state)
+{
+	(void)state;
+	http_static_handler_t *h = make_test_handler(
+		"/s/", "/r", HTTP_STATIC_FLAG_ON_MISSING_NEXT | HTTP_STATIC_FLAG_DOTFILES_DENY);
+
+	static const struct {
+		const char *path;
+		http_static_path_result_t expected;
+	} cases[] = {
+		{"/s/a/b", HTTP_STATIC_PATH_OK},
+		{"/s/a//b", HTTP_STATIC_PATH_NOT_A_FILE},
+		{"/s/a//", HTTP_STATIC_PATH_NOT_A_FILE},
+		{"/s/a%2F%2fb", HTTP_STATIC_PATH_NOT_A_FILE},
+		{"/s/%5C", HTTP_STATIC_PATH_NOT_A_FILE},
+		{"/s/a%5Cb", HTTP_STATIC_PATH_NOT_A_FILE},
+		{"/s/a%5c", HTTP_STATIC_PATH_NOT_A_FILE},
+		{"/s/a%5C%5C%5Cb/c", HTTP_STATIC_PATH_NOT_A_FILE},
+
+		{"/s/a//../b", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a//./b", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a%5C..%5Cb", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a%5C..", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/..%5Ca", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/%2e%2E%5ca", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a//.env", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a%5C.env", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a//%00", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a%5C%zz", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a//%4", HTTP_STATIC_PATH_BAD_REQUEST},
+		{"/s/a//b\\c", HTTP_STATIC_PATH_BAD_REQUEST},
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		assert_int_equal(resolve_n(h, cases[i].path, strlen(cases[i].path)), cases[i].expected);
+	}
+
+	/* An empty segment counts against the cap as any other does. */
+	char path[512] = "/s/a";
+	memset(path + 4, '/', 257);
+	assert_int_equal(resolve_n(h, path, 4 + 256), HTTP_STATIC_PATH_NOT_A_FILE);
+	assert_int_equal(resolve_n(h, path, 4 + 257), HTTP_STATIC_PATH_BAD_REQUEST);
+
+	free_test_handler(h);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
@@ -703,6 +752,7 @@ int main(void)
 		cmocka_unit_test(test_path_resolve_depth_cap),
 		cmocka_unit_test(test_path_resolve_escape_edges),
 		cmocka_unit_test(test_path_resolve_segment_edges),
+		cmocka_unit_test(test_path_resolve_unservable_under_next),
 		cmocka_unit_test(test_range_parse_cases),
 #ifndef _WIN32
 		cmocka_unit_test(test_etag_follows_the_file),

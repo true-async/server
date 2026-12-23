@@ -29,6 +29,10 @@ typedef enum
 	HTTP_STATIC_PATH_FORBIDDEN = 2,	  /* 403: traversal escapes root, dotfile deny */
 	HTTP_STATIC_PATH_HIDE = 3,		  /* matched a hide glob → 404 (or passthrough) */
 	HTTP_STATIC_PATH_NO_MATCH = 4,	  /* prefix didn't match this mount */
+	HTTP_STATIC_PATH_NOT_A_FILE = 5,  /* on_missing Next only: an empty segment or an
+									   * encoded backslash. Well-formed, but no file is
+									   * served under it → passthrough. Without Next
+									   * such a path is a BAD_REQUEST */
 } http_static_path_result_t;
 
 /* Resolve `request_path` against `mount`. On HTTP_STATIC_PATH_OK,

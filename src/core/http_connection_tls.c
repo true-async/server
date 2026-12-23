@@ -36,6 +36,7 @@
 #include "http_protocol_strategy.h"      /* ALPN fast-path strategy creation */
 #include "tls_layer.h"                   /* tls_session_t + tls_io_result_t */
 #include "log/http_log.h"
+#include "main/php_network.h"             /* SHUT_RDWR */
 
 #include <openssl/bio.h>
 #include <openssl/ssl.h>
@@ -144,6 +145,22 @@ static bool tls_wait_space(http_connection_t *conn, const size_t need)
     return true;
 }
 
+bool http_connection_tls_output_busy(const http_connection_t *conn)
+{
+    return conn->tls_cipher_inflight != 0
+        || BIO_ctrl_pending(conn->tls_plaintext_bio_app) > 0;
+}
+
+void http_connection_tls_abandon_send(http_connection_t *conn)
+{
+    conn->tls_write_error = true;
+    tls_signal_space(conn);
+
+    if (conn->io != NULL) {
+        (void)shutdown(conn->io->descriptor.socket, SHUT_RDWR);
+    }
+}
+
 /* Scheduler-side drain. tls_draining folds sync-complete re-entry. */
 bool tls_drain(http_connection_t *conn)
 {
@@ -206,6 +223,11 @@ bool tls_drain(http_connection_t *conn)
             if (cipher_avail > 0) {
                 /* Slot stays stable: SSL_write gated on cipher_inflight; consume after completion. */
                 conn->tls_cipher_inflight = cipher_avail;
+
+                if (conn->protocol_type == HTTP_PROTOCOL_HTTP1) {
+                    http_connection_arm_write_deadline(conn);
+                }
+
                 const zend_async_io_req_t *req = ZEND_ASYNC_IO_WRITE_EX(
                     conn->io, slot, cipher_avail, tls_cipher_completion);
 
@@ -233,6 +255,10 @@ bool tls_drain(http_connection_t *conn)
 
     if (!ok) {
         conn->tls_write_error = true;
+    }
+
+    if (!http_connection_tls_output_busy(conn)) {
+        http1_deadline_note_output_idle(conn);
     }
 
     return ok && !conn->tls_write_error;
@@ -273,6 +299,17 @@ bool tls_push(http_connection_t *conn, const char *data, const size_t len)
     }
 
     return true;
+}
+
+bool http_connection_tls_try_push(http_connection_t *conn, const char *data, const size_t len)
+{
+    if (conn->tls_write_error
+        || (size_t)BIO_ctrl_get_write_guarantee(conn->tls_plaintext_bio) < len
+        || BIO_write(conn->tls_plaintext_bio, data, (int)len) != (int)len) {
+        return false;
+    }
+
+    return tls_drain(conn);
 }
 
 /* ========================================================================
@@ -487,6 +524,7 @@ static void tls_cipher_completion(void *data, zend_async_io_t *io)
 
     const size_t n = conn->tls_cipher_inflight;
     conn->tls_cipher_inflight = 0;
+    http_connection_stop_write_deadline(conn);
 
     if (UNEXPECTED(n == 0)) {
         return;
@@ -506,7 +544,11 @@ static void tls_cipher_completion(void *data, zend_async_io_t *io)
 
     tls_advance_state(conn);
 
-    if (tls_finalize_if_closing(conn)) {
+    /* A file body parked here pins the connection, so the destroy inside the
+     * finalize only defers, and this wake is the one that lets it end. */
+    const bool file_body_parked = conn->tls_zc_write_done_cb != NULL;
+
+    if (tls_finalize_if_closing(conn) && !file_body_parked) {
         return;
     }
 
@@ -754,6 +796,8 @@ static int tls_feed_parser_step(http_connection_t *conn)
         return -1;
     }
 
+    http1_deadline_note_request_bytes(conn);
+
     size_t consumed = 0;
     const int result = conn->strategy->feed(
         conn->strategy, conn, conn->read_buffer, conn->read_buffer_len, &consumed);
@@ -761,6 +805,8 @@ static int tls_feed_parser_step(http_connection_t *conn)
     if (result < 0) {
         return -1;
     }
+
+    http1_connection_send_continue(conn);
 
     if (consumed < conn->read_buffer_len) {
         const size_t remaining = conn->read_buffer_len - consumed;
@@ -771,6 +817,10 @@ static int tls_feed_parser_step(http_connection_t *conn)
     }
 
     if (conn->parser && http_parser_is_complete(conn->parser)) {
+        if (http1_finish_draining(conn)) {
+            return conn->read_buffer_len == 0 ? 1 : tls_feed_parser_step(conn);
+        }
+
         return 0;
     }
 
@@ -1045,7 +1095,7 @@ static void tls_advance_state(http_connection_t *conn)
                 return;
             }
 
-            if (conn->parser != NULL) {
+            if (conn->parser != NULL && !http1_abandon_draining(conn)) {
                 (void)http_connection_emit_parse_error(conn, conn->parser);
             }
 

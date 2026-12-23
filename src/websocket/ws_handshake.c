@@ -78,43 +78,37 @@ static bool contains_token_ci(const char *value, size_t value_len,
 }
 /* }}} */
 
-ws_handshake_result_t ws_handshake_validate(const http_request_t *req)
+bool ws_handshake_is_requested(const http_request_t *req)
 {
-    /* RFC 6455 §4.1 step 1: request method MUST be GET.
-     * Cheapest probe first — most non-WS requests bail here. */
+    /* The vast majority of HTTP traffic exits after this one hash probe. */
     size_t upgrade_len = 0;
     const char *upgrade = header_lookup(req, "upgrade", sizeof("upgrade") - 1,
                                         &upgrade_len);
-    if (upgrade == NULL) {
-        /* No Upgrade header — definitely not a WS request. The vast
-         * majority of HTTP traffic exits here after one hash probe. */
-        return WS_HANDSHAKE_NOT_AN_UPGRADE;
+    if (upgrade == NULL || !contains_token_ci(upgrade, upgrade_len, "websocket", 9)) {
+        return false;
     }
 
-    /* Upgrade header present — from here failures translate to HTTP
-     * status codes per RFC 6455. Method check first because GET is
-     * the only allowed verb. */
-    if (req->method == NULL ||
-        ZSTR_LEN(req->method) != 3 ||
-        memcmp(ZSTR_VAL(req->method), "GET", 3) != 0) {
-        return WS_HANDSHAKE_FORBIDDEN_METHOD;
-    }
-
-    /* RFC 6455 §4.1 step 3: Upgrade header MUST contain "websocket"
-     * (case-insensitive). The whole field is "websocket" in practice
-     * — multi-token Upgrade is theoretical. */
-    if (!contains_token_ci(upgrade, upgrade_len, "websocket", 9)) {
-        return WS_HANDSHAKE_BAD_REQUEST;
-    }
-
-    /* RFC 6455 §4.1 step 4: Connection header MUST contain "Upgrade". */
     size_t connection_len = 0;
     const char *connection = header_lookup(req, "connection",
                                            sizeof("connection") - 1,
                                            &connection_len);
-    if (connection == NULL ||
-        !contains_token_ci(connection, connection_len, "upgrade", 7)) {
-        return WS_HANDSHAKE_BAD_REQUEST;
+
+    return connection != NULL
+        && contains_token_ci(connection, connection_len, "upgrade", 7);
+}
+
+ws_handshake_result_t ws_handshake_validate(const http_request_t *req)
+{
+    if (!ws_handshake_is_requested(req)) {
+        return WS_HANDSHAKE_NOT_AN_UPGRADE;
+    }
+
+    /* From here failures translate to HTTP status codes per RFC 6455.
+     * Method check first because GET is the only allowed verb. */
+    if (req->method == NULL ||
+        ZSTR_LEN(req->method) != 3 ||
+        memcmp(ZSTR_VAL(req->method), "GET", 3) != 0) {
+        return WS_HANDSHAKE_FORBIDDEN_METHOD;
     }
 
     /* RFC 6455 §4.1 step 7: Sec-WebSocket-Version MUST equal 13.
