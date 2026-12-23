@@ -585,7 +585,7 @@ static void h2_sendfile_arm(http_connection_t *conn, http2_stream_t *stream);
  * cancellation (peer RST_STREAM / server stop). The stream remains
  * in nghttp2's table until on_stream_close_cb tears it down; we
  * only release the PHP-side state here. */
-static void http2_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+static void http2_handler_coroutine_dispose_run(zend_coroutine_t *coroutine)
 {
     http2_stream_t *stream = (http2_stream_t *)coroutine->extended_data;
 
@@ -714,6 +714,11 @@ static void http2_handler_coroutine_dispose(zend_coroutine_t *coroutine)
 
         http_connection_destroy_if_idle_deferred(conn);
     }
+}
+
+static void http2_handler_coroutine_dispose(zend_coroutine_t *coroutine)
+{
+    http_oom_scope_dispose(coroutine, http2_handler_coroutine_dispose_run);
 }
 
 /* Shared dispose tail for h2 stream completion paths: dtor the request/
@@ -2286,7 +2291,7 @@ static void ws_h2_handler_entry(void)
     zval_ptr_dtor(&retval);
 }
 
-static void ws_h2_handler_dispose(zend_coroutine_t *coroutine)
+static void ws_h2_handler_dispose_run(zend_coroutine_t *coroutine)
 {
     ws_h2_ctx_t *ctx = (ws_h2_ctx_t *)coroutine->extended_data;
     if (ctx == NULL) {
@@ -2362,6 +2367,11 @@ static void ws_h2_handler_dispose(zend_coroutine_t *coroutine)
          * waiting on. */
         http_connection_destroy_if_idle_deferred(conn);
     }
+}
+
+static void ws_h2_handler_dispose(zend_coroutine_t *coroutine)
+{
+    http_oom_scope_dispose(coroutine, ws_h2_handler_dispose_run);
 }
 
 /* Spawn the WS handler coroutine for an accepted Extended CONNECT stream.

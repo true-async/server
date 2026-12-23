@@ -9,7 +9,7 @@
 #include "zend_interfaces.h"
 
 /* Returns whether the handler of set_exception_handler() took the exception. What it throws itself
- * is logged, except its exit(), which stays pending and ends the script. */
+ * is logged, except its exit(), which is left pending for php-async. */
 static bool call_user_exception_handler(zval *exception)
 {
 	/* PHP code cannot run in the scheduler. */

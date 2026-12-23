@@ -33,6 +33,7 @@
 #include "Zend/zend_exceptions.h"        /* zend_clear_exception */
 #include "php_http_server.h"             /* http_server_on_tls_*, http_server_object */
 #include "bailout_guard.h"
+#include "oom_guard.h"
 #include "http_protocol_strategy.h"      /* ALPN fast-path strategy creation */
 #include "tls_layer.h"                   /* tls_session_t + tls_io_result_t */
 #include "log/http_log.h"
@@ -353,7 +354,7 @@ static void tls_fsm_io_callback_dispose(
     efree(callback);
 }
 
-static void tls_fsm_io_callback_fn(
+static void tls_fsm_io_callback_run(
     zend_async_event_t *event,
     zend_async_event_callback_t *callback,
     void *result,
@@ -460,6 +461,18 @@ static void tls_fsm_io_callback_fn(
 
         ZEND_ASYNC_SHUTDOWN();
     }
+}
+
+static void tls_fsm_io_callback_fn(
+    zend_async_event_t *event,
+    zend_async_event_callback_t *callback,
+    void *result,
+    zend_object *exception)
+{
+    http_oom_scope_t oom_scope;
+    http_oom_scope_begin(&oom_scope);
+    tls_fsm_io_callback_run(event, callback, result, exception);
+    http_oom_scope_forgive(&oom_scope);
 }
 
 /* Lazily attach the unified io callback. Stored on conn->tls_fsm_send_cb

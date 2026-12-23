@@ -1505,6 +1505,9 @@ void http_handler_log_uncaught(const char *where, zend_object *exc);
  * Async\CompositeException is logged as the exceptions it holds. */
 void http_background_log_uncaught(zend_object *exc);
 
+/* Reports `message` as an E_WARNING that no error handler of the user sees. */
+void http_handler_log_warning(zend_string *message);
+
 /* Config class entry */
 extern zend_class_entry *http_server_config_ce;
 

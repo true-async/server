@@ -36,6 +36,15 @@ typedef struct {
     bool               gc_protected;
 } http_bailout_state_t;
 
+/* Set once a firewall has caught a bailout on this thread. The frames it
+ * skipped are never unwound, so CG(unclean_shutdown), which _zend_bailout()
+ * raises, stays up from then on. */
+#ifdef PHP_WIN32
+extern __declspec(thread) bool http_bailout_caught;
+#else
+extern __thread bool http_bailout_caught;
+#endif
+
 /* Snapshot taken immediately before zend_try. Assigned before the SETJMP and
  * never touched inside the block, so it needs no volatile. */
 static zend_always_inline void http_bailout_state_save(http_bailout_state_t *state)
@@ -50,6 +59,7 @@ static zend_always_inline void http_bailout_state_restore(const http_bailout_sta
 {
     EG(current_execute_data) = state->frame;
     gc_protect(state->gc_protected);
+    http_bailout_caught = true;
 }
 
 #endif /* HTTP_BAILOUT_GUARD_H */

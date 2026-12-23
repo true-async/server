@@ -469,6 +469,26 @@ void http_response_reset_to_error(zend_object *obj, int status_code, const char 
     response->committed = true;
 }
 
+/* Past the user's error handler and any EH_THROW window: this runs after the
+ * handler or inside the coroutine's finalize, where an exception they throw (a
+ * framework turns every warning into an ErrorException) would replace the
+ * message, or be left pending and stop the worker from spawning the next
+ * request. */
+void http_handler_log_warning(zend_string *message)
+{
+    zval user_handler;
+    ZVAL_COPY_VALUE(&user_handler, &EG(user_error_handler));
+    ZVAL_UNDEF(&EG(user_error_handler));
+
+    zend_error_handling saved_handling;
+    zend_replace_error_handling(EH_NORMAL, NULL, &saved_handling);
+
+    zend_error_zstr(E_WARNING, message);
+
+    zend_restore_error_handling(&saved_handling);
+    ZVAL_COPY_VALUE(&EG(user_error_handler), &user_handler);
+}
+
 static void log_uncaught(const char *where, const char *kind, zend_object *exc)
 {
     if (instanceof_function(exc->ce, http_exception_ce)
@@ -498,25 +518,14 @@ static void log_uncaught(const char *where, const char *kind, zend_object *exc)
         }
     }
 
-    /* Past the user's error handler and any EH_THROW window: this runs inside
-     * the coroutine's finalize, where an exception they throw (a framework turns
-     * every warning into an ErrorException) would be left pending and stop the
-     * worker from spawning the next request. */
-    zval user_handler;
-    ZVAL_COPY_VALUE(&user_handler, &EG(user_error_handler));
-    ZVAL_UNDEF(&EG(user_error_handler));
-
-    zend_error_handling saved_handling;
-    zend_replace_error_handling(EH_NORMAL, NULL, &saved_handling);
-
-    zend_error(E_WARNING,
+    zend_string *const line = strpprintf(0,
         "[true-async-server] uncaught exception in %s%s: %s: %s (in %s:%d)",
         where, kind, ZSTR_VAL(exc->ce->name), ZSTR_VAL(msg),
         (file_zv != NULL && Z_TYPE_P(file_zv) == IS_STRING) ? Z_STRVAL_P(file_zv) : "?",
         (line_zv != NULL && Z_TYPE_P(line_zv) == IS_LONG) ? (int)Z_LVAL_P(line_zv) : 0);
 
-    zend_restore_error_handling(&saved_handling);
-    ZVAL_COPY_VALUE(&EG(user_error_handler), &user_handler);
+    http_handler_log_warning(line);
+    zend_string_release(line);
     zend_string_release(msg);
 }
 

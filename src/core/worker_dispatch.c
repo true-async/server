@@ -343,6 +343,11 @@ static void worker_dispatch_handler(void)
     }
 
     if (UNEXPECTED(bailout)) {
+        const http_request_t *const req = !Z_ISUNDEF(ctx->request_zv)
+            ? http_request_from_zobj(Z_OBJ(ctx->request_zv)) : NULL;
+        http_handler_log_bailout("pool", co,
+            (req != NULL && req->method != NULL) ? ZSTR_VAL(req->method) : "?",
+            (req != NULL && req->uri    != NULL) ? ZSTR_VAL(req->uri)    : "?");
         ctx->handler_bailout = true;
         return;
     }
@@ -1179,7 +1184,7 @@ static void worker_dispatch_entry(void)
     if (EG(exception) != NULL) zend_clear_exception();
 }
 
-static void worker_dispatch_dispose(zend_coroutine_t *coroutine)
+static void worker_dispatch_dispose_run(zend_coroutine_t *coroutine)
 {
     worker_dispatch_ctx_t *ctx = coroutine->extended_data;
     coroutine->extended_data = NULL;
@@ -1224,6 +1229,11 @@ static void worker_dispatch_dispose(zend_coroutine_t *coroutine)
     }
 
     worker_ctx_unref(ctx);
+}
+
+static void worker_dispatch_dispose(zend_coroutine_t *coroutine)
+{
+    http_oom_scope_dispose(coroutine, worker_dispatch_dispose_run);
 }
 
 static void worker_ctx_unref(worker_dispatch_ctx_t *ctx)
