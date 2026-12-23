@@ -2,7 +2,7 @@
   "totals": {
     "lines": {
       "total": 28410,
-      "hit": 24666
+      "hit": 24675
     },
     "functions": {
       "total": 2038,
@@ -323,7 +323,7 @@
     "src/core/thread_queue.cc": {
       "lines": {
         "total": 122,
-        "hit": 98
+        "hit": 99
       },
       "functions": {
         "total": 30,
@@ -543,7 +543,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 563
+        "hit": 564
       },
       "functions": {
         "total": 51,
@@ -783,7 +783,7 @@
     "src/http_server_class.c": {
       "lines": {
         "total": 3003,
-        "hit": 2531
+        "hit": 2538
       },
       "functions": {
         "total": 159,
