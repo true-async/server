@@ -44,6 +44,7 @@
 #include "core/response_wire.h"
 #include "core/response_delivery.h"
 #include "core/stream_credit.h"
+#include "core/server_scope.h"
 #include "core/async_plain_event.h"   /* async_coroutine_sleep_ms */
 #include "log/http_log.h"
 #ifndef PHP_WIN32
@@ -2369,8 +2370,8 @@ static void http_server_drain_scope(http_server_object *server)
 
     const zend_ulong grace_ms = (zend_ulong) server->shutdown_timeout_s * 1000u;
 
-    /* An exception handler of the user may have taken the exception that cancelled the scope: the
-     * server went on, and the requests since then are owed the same as without that exception. Only a
+    /* The scope may be cancelled while the server goes on: a scope around start() that lets its
+     * coroutines go on was cancelled. The requests since then are owed the same as without that. Only a
      * request with a scope of its own can be told from the cancelled ones. When a cancellation of
      * the scope around start() has ended the server, there is no timeout. A graceful shutdown cancels every
      * coroutine itself, also when it begins during the wait. */
@@ -4693,9 +4694,10 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * calling scope_dispose. The scope then stays alive for the whole server
      * lifetime, regardless of how many handler coroutines complete.
      *
-     * An exception nobody catches cancels the scope with its parent, and a
-     * cancelled scope is freed once it is empty even so, while start() is yet
-     * to drain it: the owner pin keeps it until http_server_release_scope(). */
+     * An exception nobody catches beside start() cancels the scope with its
+     * parent, and a cancelled scope is freed once it is empty even so, while
+     * start() is yet to drain it: the owner pin keeps it until
+     * http_server_release_scope(). */
     /* A restart makes a fresh scope, so the one the previous run left behind
      * has to go first — overwriting the field would strand it, and nothing
      * else would ever release it. */
@@ -4719,6 +4721,7 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * (issue #74). Child request scopes inherit this non-safe mode. */
     ZEND_ASYNC_SCOPE_CLR_DISPOSE_SAFELY(server->server_scope);
     ZEND_ASYNC_SCOPE_SET_OWNER_PINNED(server->server_scope);
+    http_server_scope_catch_uncaught(server->server_scope);
 
     /* Keep our own pointer to the scope's zend_object. scope_destroy (the
      * dtor_obj handler) runs during request shutdown's dtor phase BEFORE

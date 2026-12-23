@@ -469,7 +469,7 @@ void http_response_reset_to_error(zend_object *obj, int status_code, const char 
     response->committed = true;
 }
 
-void http_handler_log_uncaught(const char *where, zend_object *exc)
+static void log_uncaught(const char *where, const char *kind, zend_object *exc)
 {
     if (instanceof_function(exc->ce, http_exception_ce)
         || instanceof_function(exc->ce, ZEND_ASYNC_GET_CE(ZEND_ASYNC_EXCEPTION_CANCELLATION))) {
@@ -510,14 +510,45 @@ void http_handler_log_uncaught(const char *where, zend_object *exc)
     zend_replace_error_handling(EH_NORMAL, NULL, &saved_handling);
 
     zend_error(E_WARNING,
-        "[true-async-server] uncaught exception in %s handler: %s: %s (in %s:%d)",
-        where, ZSTR_VAL(exc->ce->name), ZSTR_VAL(msg),
+        "[true-async-server] uncaught exception in %s%s: %s: %s (in %s:%d)",
+        where, kind, ZSTR_VAL(exc->ce->name), ZSTR_VAL(msg),
         (file_zv != NULL && Z_TYPE_P(file_zv) == IS_STRING) ? Z_STRVAL_P(file_zv) : "?",
         (line_zv != NULL && Z_TYPE_P(line_zv) == IS_LONG) ? (int)Z_LVAL_P(line_zv) : 0);
 
     zend_restore_error_handling(&saved_handling);
     ZVAL_COPY_VALUE(&EG(user_error_handler), &user_handler);
     zend_string_release(msg);
+}
+
+void http_handler_log_uncaught(const char *where, zend_object *exc)
+{
+    log_uncaught(where, " handler", exc);
+}
+
+void http_background_log_uncaught(zend_object *exc)
+{
+    /* A TaskGroup throws one without a message: the exceptions in it are the news. */
+    if (zend_string_equals_literal(exc->ce->name, "Async\\CompositeException")
+        && !GC_IS_RECURSIVE(exc)) {
+        zval rv;
+        zval *const parts = zend_read_property(exc->ce, exc, ZEND_STRL("exceptions"), 1, &rv);
+
+        if (Z_TYPE_P(parts) == IS_ARRAY && zend_hash_num_elements(Z_ARRVAL_P(parts)) > 0) {
+            zval *part;
+
+            GC_PROTECT_RECURSION(exc);
+
+            ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(parts), part) {
+                http_background_log_uncaught(Z_OBJ_P(part));
+            } ZEND_HASH_FOREACH_END();
+
+            GC_UNPROTECT_RECURSION(exc);
+
+            return;
+        }
+    }
+
+    log_uncaught("a background coroutine", "", exc);
 }
 
 int http_handler_exception_status(const zend_object *exc)

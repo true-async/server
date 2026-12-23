@@ -61,6 +61,7 @@ if (PHP_TRUE_ASYNC_SERVER == "yes") {
         "response_wire.c " +
         "response_delivery.c " +
         "worker_dispatch.c " +
+        "server_scope.c " +
         "worker_inbox.c " +
         "worker_registry.c " +
         "stats_registry.c " +

@@ -469,6 +469,11 @@ ZEND_BEGIN_MODULE_GLOBALS(http_server)
         size_t              capacity;
         size_t              max_body_size;
     } parser_pool;
+    /* What core/server_scope.c has replaced in the scope of a server. */
+    bool (*scope_catch_or_cancel)(zend_async_scope_t *scope, zend_coroutine_t *coroutine,
+                                  zend_async_scope_t *from_scope, zend_object *exception,
+                                  bool transfer_error, const bool is_safely,
+                                  const bool is_cancellation);
 ZEND_END_MODULE_GLOBALS(http_server)
 
 /* Accessor macro for module globals (works with both ZTS and NTS) */
@@ -1501,6 +1506,9 @@ int http_handler_exception_status(const zend_object *exc);
  * not go through a user error handler. An HttpException is a deliberate answer
  * and a cancellation is not a failure: neither is logged. */
 void http_handler_log_uncaught(const char *where, zend_object *exc);
+/* The same for an exception that nobody caught in a coroutine a handler started. An
+ * Async\CompositeException is logged as the exceptions it holds. */
+void http_background_log_uncaught(zend_object *exc);
 
 /* Config class entry */
 extern zend_class_entry *http_server_config_ce;

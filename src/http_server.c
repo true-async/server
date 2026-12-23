@@ -24,6 +24,7 @@
 #include "http_known_strings.h"
 #include "core/reactor_pool_test.h"
 #include "core/fault_hooks.h"
+#include "core/server_scope.h"
 #include "log/http_log.h"
 #include "static/static_handler.h"
 #include "core/rate_limit_php.h"
@@ -220,6 +221,7 @@ PHP_MINIT_FUNCTION(http_server)
 	http_static_handler_class_register();
 	http_rate_limit_class_register();
 	http_server_class_register();
+	http_server_scope_minit();
 
 	/* Test-only C hooks; a no-op unless built with HTTP_SERVER_TEST_HOOKS. */
 	reactor_pool_test_register(type);
@@ -239,6 +241,7 @@ PHP_MSHUTDOWN_FUNCTION(http_server)
 {
 	(void)type; (void)module_number;
 	http_log_mshutdown();
+	http_server_scope_mshutdown();
 	return SUCCESS;
 }
 /* }}} */

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An exception that nobody caught in a coroutine started by a handler ended the server.** `spawn()` without `await()` was enough: the exception cancelled every request, `start()` returned and the process ended with exit code 255; a pool worker ended the same way. Now it is logged as `uncaught exception in a background coroutine`, and the server goes on. Only the other coroutines of the same request are cancelled, none with `setRequestScope(false)`. An exception handler of a scope around `start()` still gets the exception first, and no longer finds the other requests cancelled; one that throws ends the server as before. `set_exception_handler()` comes next, then the log. Evidence: in `core/151`, on 2 workers, the 8 requests in flight got 500 and the next one no answer before; all 9 get 200 after. Also `core/150` and `core/152` to `core/155`. An exception in a scope made by `new Scope()`, which belongs to no request, still ends the process.
+
 ## [1.1.2] - 2026-12-23
 
 ### Fixed

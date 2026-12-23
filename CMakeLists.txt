@@ -83,6 +83,7 @@ set(CORE_SUBSYSTEM_SOURCES
     src/core/response_delivery.c
     # Worker-side request dispatch (issue #80, B1b/D7): request ptr -> handler -> response.
     src/core/worker_dispatch.c
+    src/core/server_scope.c
     # Worker inbox (issue #80, B2): per-worker request mailbox + dispatch drain.
     src/core/worker_inbox.c
     # Worker registry (issue #80, B3): atomic table of per-worker inboxes.
