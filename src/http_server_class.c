@@ -4721,7 +4721,6 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * (issue #74). Child request scopes inherit this non-safe mode. */
     ZEND_ASYNC_SCOPE_CLR_DISPOSE_SAFELY(server->server_scope);
     ZEND_ASYNC_SCOPE_SET_OWNER_PINNED(server->server_scope);
-    http_server_scope_catch_uncaught(server->server_scope);
 
     /* Keep our own pointer to the scope's zend_object. scope_destroy (the
      * dtor_obj handler) runs during request shutdown's dtor phase BEFORE
@@ -4730,6 +4729,11 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * at that point. Stashing our own ref keeps it reachable until we
      * explicitly release it. */
     server->scope_object = server->server_scope->scope_object;
+
+    if (UNEXPECTED(!http_server_scope_catch_uncaught(server->scope_object))) {
+        zval_ptr_dtor(&listeners_zval);
+        RETURN_THROWS();
+    }
 
     /* Build TLS context up-front if any listener declared tls=true.
      * Doing this *before* binding sockets keeps the failure path cheap:

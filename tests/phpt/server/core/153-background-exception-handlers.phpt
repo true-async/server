@@ -5,8 +5,8 @@ true_async_server
 true_async
 --FILE--
 <?php
-/* The nearest wins: a scope made in the handler, a scope around start(), set_exception_handler(), the
- * log. The server goes on with each of them. */
+/* A scope made in the handler, then the server: set_exception_handler(), else the log. A scope around
+ * start() is behind the server and gets nothing. The server goes on with each of them. */
 
 use Async\Scope;
 use TrueAsync\HttpServer;
@@ -65,27 +65,21 @@ function serve(string $title, Scope $around): void
     await($start);
 }
 
-$say = static fn(string $who) => static function ($scope, $coroutine, $exception) use ($who): void {
-    echo "$who: ", $exception->getMessage(), "\n";
-};
+serve('nobody', new Scope());
 
-/* A finally() handler is no exception handler. */
-$with_finally = new Scope();
-$with_finally->finally(static function (): void {});
-serve('nobody', $with_finally);
+$around = new Scope();
+$around->setExceptionHandler(static function (): void {
+    echo "exception handler around start()\n";
+});
+$around->setChildScopeExceptionHandler(static function (): void {
+    echo "child exception handler around start()\n";
+});
+serve('a scope around start()', $around);
 
 set_exception_handler(static function (Throwable $exception): void {
     echo "set_exception_handler(): ", $exception->getMessage(), "\n";
 });
 serve('set_exception_handler()', new Scope());
-
-$outer = new Scope();
-$outer->setExceptionHandler($say('outer scope'));
-serve('the scope around the scope around start()', Scope::inherit($outer));
-
-$around = Scope::inherit($outer);
-$around->setChildScopeExceptionHandler($say('scope around start()'));
-serve('the scope around start()', $around);
 
 set_exception_handler(static function (Throwable $exception): void {
     throw new LogicException('thrown by the handler');
@@ -100,23 +94,18 @@ own scope: /own-scope
 
 Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: /plain (in %s:%d) in %s on line %d
 /later: 200 ok
+--- a scope around start()
+own scope: /own-scope
+/own-scope: 200 ok
+/plain: 200 ok
+
+Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: /plain (in %s:%d) in %s on line %d
+/later: 200 ok
 --- set_exception_handler()
 own scope: /own-scope
 /own-scope: 200 ok
 /plain: 200 ok
 set_exception_handler(): /plain
-/later: 200 ok
---- the scope around the scope around start()
-own scope: /own-scope
-/own-scope: 200 ok
-/plain: 200 ok
-outer scope: /plain
-/later: 200 ok
---- the scope around start()
-own scope: /own-scope
-/own-scope: 200 ok
-/plain: 200 ok
-scope around start(): /plain
 /later: 200 ok
 --- set_exception_handler() that throws
 own scope: /own-scope

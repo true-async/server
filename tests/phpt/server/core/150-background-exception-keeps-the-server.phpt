@@ -72,20 +72,20 @@ serve(false);
 --EXPECTF--
 /background: 200 ok
 
-Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /background (in %s150-background-exception-keeps-the-server.php:%d) in %s on line %d
+Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /background (in %s:%d) in %s on line %d
 /in-flight: 200 ok
 
-Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /running (in %s150-background-exception-keeps-the-server.php:%d) in %s on line %d
+Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /running (in %s:%d) in %s on line %d
 /running: 500 Internal Server Error
 /later: 200 ok
 start() returned
 --- without a scope per request
 /background: 200 ok
 
-Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /background (in %s150-background-exception-keeps-the-server.php:%d) in %s on line %d
+Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /background (in %s:%d) in %s on line %d
 /in-flight: 200 ok
 
-Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /running (in %s150-background-exception-keeps-the-server.php:%d) in %s on line %d
+Warning: [true-async-server] uncaught exception in a background coroutine: RuntimeException: thrown by /running (in %s:%d) in %s on line %d
 /running: 200 ok
 /later: 200 ok
 start() returned

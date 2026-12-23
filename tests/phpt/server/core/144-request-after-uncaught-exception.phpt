@@ -1,5 +1,5 @@
 --TEST--
-HttpServer: a request read just after an uncaught exception has cancelled the handlers ends before start() returns
+HttpServer: a request read just after an uncaught exception beside start() has cancelled the handlers ends before start() returns
 --EXTENSIONS--
 true_async_server
 true_async
@@ -9,8 +9,11 @@ true_async
  * read before start() goes on. A cancelled scope counts as completed, so start() must wait for that
  * handler all the same: it works with the server. */
 
+use Async\AsyncCancellation;
+use Async\Scope;
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
+use function Async\await;
 use function Async\delay;
 use function Async\spawn;
 
@@ -36,8 +39,10 @@ $server = new HttpServer(
 
 $server->addHttpHandler(static function ($request, $response): void {
     if ($request->getPath() === '/second') {
+        echo isset($GLOBALS['thrown']) ? "read after the exception\n" : "read before the exception\n";
+
         try {
-            delay(5000);
+            delay(500);
         } finally {
             delay(200);
             $response->setStatusCode(200)->setBody('late');
@@ -47,11 +52,7 @@ $server->addHttpHandler(static function ($request, $response): void {
         return;
     }
 
-    spawn(static function (): void {
-        delay(20);
-        usleep(300000); // the second request comes meanwhile, and nothing reads it
-        throw new RuntimeException('nobody catches it');
-    });
+    $GLOBALS['throw'] = true;
 
     try {
         delay(5000);
@@ -67,12 +68,39 @@ spawn(static function () use ($client, $port): void {
     delay(10000);
 });
 
-$server->start();
-echo "start() returned\n";
+/* One scope for both: the exception then reaches the handlers before start() goes on. */
+$around = new Scope();
+$around->spawn(static function (): void {
+    while (!isset($GLOBALS['throw'])) {
+        delay(5);
+    }
+
+    delay(20);
+
+    /* The second request comes meanwhile. usleep() would let the server read it, a busy loop does not. */
+    for ($until = hrtime(true) + 300_000_000; hrtime(true) < $until;) {
+    }
+
+    $GLOBALS['thrown'] = true;
+    throw new RuntimeException('nobody catches it');
+});
+$start = $around->spawn(static function () use ($server): void {
+    try {
+        $server->start();
+    } finally {
+        echo "start() returned\n";
+    }
+});
+
+try {
+    await($start);
+} catch (AsyncCancellation) {
+}
 ?>
 --EXPECTF--
-the second handler is over
+read after the exception
 the first handler is over
+the second handler is over
 start() returned
 %AFatal error: Uncaught RuntimeException: nobody catches it in %s:%d
 Stack trace:

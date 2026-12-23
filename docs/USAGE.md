@@ -144,11 +144,12 @@ these that exists:
 1. an exception handler (`setExceptionHandler()`,
    `setChildScopeExceptionHandler()`) of the scope the coroutine was started
    in, or of a scope above it that the handler made;
-2. an exception handler of a scope around `start()`, the nearest first. One
-   that throws ends the server;
-3. the handler of `set_exception_handler()`, that of the worker thread in a
+2. the handler of `set_exception_handler()`, that of the worker thread in a
    pool. What it throws is logged;
-4. the log: `uncaught exception in a background coroutine: …`, an `E_WARNING`.
+3. the log: `uncaught exception in a background coroutine: …`, an `E_WARNING`.
+
+(2) and (3) are the exception handler of the server's own scope, so a handler on
+a scope around `start()` does not get these exceptions.
 
 Unless (1) took it, the exception also cancels the other coroutines of its own
 request. A handler still running then answers 500, or, if the response has

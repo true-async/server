@@ -469,11 +469,6 @@ ZEND_BEGIN_MODULE_GLOBALS(http_server)
         size_t              capacity;
         size_t              max_body_size;
     } parser_pool;
-    /* What core/server_scope.c has replaced in the scope of a server. */
-    bool (*scope_catch_or_cancel)(zend_async_scope_t *scope, zend_coroutine_t *coroutine,
-                                  zend_async_scope_t *from_scope, zend_object *exception,
-                                  bool transfer_error, const bool is_safely,
-                                  const bool is_cancellation);
 ZEND_END_MODULE_GLOBALS(http_server)
 
 /* Accessor macro for module globals (works with both ZTS and NTS) */
