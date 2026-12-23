@@ -79,6 +79,12 @@ void http_response_reset_from_exception(zend_object *o, zend_object *e) {
 void http_handler_log_uncaught(const char *where, zend_object *e) {
     (void)where; (void)e;
 }
+/* Defined in http_connection.c. */
+#ifdef PHP_WIN32
+__declspec(thread) bool http_bailout_caught = false;
+#else
+__thread bool http_bailout_caught = false;
+#endif
 void http_response_set_protocol_version(zend_object *o, const char *v) {
     (void)o; (void)v;
 }
