@@ -1,12 +1,12 @@
 {
   "totals": {
     "lines": {
-      "total": 28410,
-      "hit": 24675
+      "total": 28477,
+      "hit": 24743
     },
     "functions": {
-      "total": 2038,
-      "hit": 1922
+      "total": 2048,
+      "hit": 1932
     }
   },
   "files": {
@@ -152,12 +152,12 @@
     },
     "src/core/http_connection.c": {
       "lines": {
-        "total": 1439,
-        "hit": 1228
+        "total": 1456,
+        "hit": 1245
       },
       "functions": {
-        "total": 95,
-        "hit": 89
+        "total": 97,
+        "hit": 91
       }
     },
     "src/core/http_connection.h": {
@@ -182,12 +182,12 @@
     },
     "src/core/http_connection_tls.c": {
       "lines": {
-        "total": 424,
-        "hit": 327
+        "total": 430,
+        "hit": 333
       },
       "functions": {
-        "total": 27,
-        "hit": 25
+        "total": 28,
+        "hit": 26
       }
     },
     "src/core/http_known_strings.c": {
@@ -232,8 +232,8 @@
     },
     "src/core/oom_guard.h": {
       "lines": {
-        "total": 25,
-        "hit": 25
+        "total": 35,
+        "hit": 35
       },
       "functions": {
         "total": 0,
@@ -283,7 +283,7 @@
     "src/core/response_delivery.c": {
       "lines": {
         "total": 476,
-        "hit": 391
+        "hit": 393
       },
       "functions": {
         "total": 40,
@@ -342,12 +342,12 @@
     },
     "src/core/worker_dispatch.c": {
       "lines": {
-        "total": 698,
-        "hit": 603
+        "total": 706,
+        "hit": 611
       },
       "functions": {
-        "total": 36,
-        "hit": 35
+        "total": 37,
+        "hit": 36
       }
     },
     "src/core/worker_inbox.c": {
@@ -482,12 +482,12 @@
     },
     "src/http2/http2_strategy.c": {
       "lines": {
-        "total": 983,
-        "hit": 845
+        "total": 989,
+        "hit": 851
       },
       "functions": {
-        "total": 57,
-        "hit": 53
+        "total": 59,
+        "hit": 55
       }
     },
     "src/http2/http2_stream.c": {
@@ -522,12 +522,12 @@
     },
     "src/http3/http3_dispatch.c": {
       "lines": {
-        "total": 542,
-        "hit": 492
+        "total": 545,
+        "hit": 495
       },
       "functions": {
-        "total": 26,
-        "hit": 26
+        "total": 27,
+        "hit": 27
       }
     },
     "src/http3/http3_io.c": {
@@ -543,7 +543,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 564
+        "hit": 570
       },
       "functions": {
         "total": 51,
@@ -732,12 +732,12 @@
     },
     "src/http_response_server_api.c": {
       "lines": {
-        "total": 314,
-        "hit": 290
+        "total": 319,
+        "hit": 295
       },
       "functions": {
-        "total": 46,
-        "hit": 42
+        "total": 47,
+        "hit": 43
       }
     },
     "src/http_rfc5987.c": {
@@ -782,12 +782,12 @@
     },
     "src/http_server_class.c": {
       "lines": {
-        "total": 3003,
-        "hit": 2538
+        "total": 3012,
+        "hit": 2540
       },
       "functions": {
-        "total": 159,
-        "hit": 152
+        "total": 160,
+        "hit": 153
       }
     },
     "src/http_server_config.c": {
@@ -952,12 +952,12 @@
     },
     "src/websocket/ws_dispatch.c": {
       "lines": {
-        "total": 219,
-        "hit": 188
+        "total": 222,
+        "hit": 191
       },
       "functions": {
-        "total": 10,
-        "hit": 10
+        "total": 11,
+        "hit": 11
       }
     },
     "src/websocket/ws_handshake.c": {
