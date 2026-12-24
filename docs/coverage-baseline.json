@@ -2,7 +2,7 @@
   "totals": {
     "lines": {
       "total": 28535,
-      "hit": 24796
+      "hit": 24795
     },
     "functions": {
       "total": 2053,
@@ -333,7 +333,7 @@
     "src/core/thread_queue.cc": {
       "lines": {
         "total": 122,
-        "hit": 99
+        "hit": 98
       },
       "functions": {
         "total": 30,
