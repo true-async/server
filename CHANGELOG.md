@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-24
+
 ### Changed
 
 - **An exception handler on a scope around `start()` no longer gets the exceptions of coroutines that handlers started.** The scope of the server is nearer and now has a handler of its own: it passes them to `set_exception_handler()`, else to the log. Before, `setExceptionHandler()` or `setChildScopeExceptionHandler()` on the outer scope took them, but every request had been cancelled by then. Evidence: `core/153`.
