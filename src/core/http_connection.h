@@ -665,6 +665,13 @@ static zend_always_inline zend_coroutine_t *http_request_handler_coroutine_new(
         zend_async_coroutine_dispose dispose,
         const bool own_scope)
 {
+    /* A scope around start() that lets its coroutines go on closes this one when it is cancelled
+     * between two requests. The server goes on, and neither spawn() nor the drain of stop() works in
+     * a closed scope. */
+    if (UNEXPECTED(ZEND_ASYNC_SCOPE_IS_CLOSED(server_scope))) {
+        ZEND_ASYNC_SCOPE_CLR_CLOSED(server_scope);
+    }
+
     zend_async_scope_t *req_scope = own_scope ? http_request_scope_new(server_scope) : server_scope;
     if (req_scope == NULL) {
         return NULL;

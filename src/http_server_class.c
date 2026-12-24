@@ -2241,79 +2241,6 @@ static zend_async_event_t *create_server_wait_event(void)
     return event;
 }
 
-/* Suspends `co` until `scope` completes or `grace_ms` passes. The timer and the
- * subscription belong to the coroutine's waker, so a bailout out of the wait
- * leaves nothing armed once the waker is cleaned. Returns false when an exception
- * or a cancellation of `co` ended the wait. */
-static bool http_server_scope_await_completion(zend_async_scope_t *scope, zend_coroutine_t *co,
-                                               const zend_ulong grace_ms)
-{
-    if (zend_async_waker_new_with_timeout(co, grace_ms, NULL) == NULL) {
-        zend_clear_exception();
-        return false;
-    }
-
-    if (zend_async_resume_when(co, &scope->event, false, zend_async_waker_callback_resolve, NULL)) {
-        ZEND_ASYNC_SUSPEND();
-    }
-
-    zend_async_waker_clean(co);
-
-    if (EG(exception)) {
-        zend_clear_exception(); /* a handler threw, or start() was cancelled */
-        return false;
-    }
-
-    return true;
-}
-
-/* A request that runs in a scope of its own, and that scope has not been cancelled: a cancelled one
- * counts as done. */
-static zend_async_scope_t *http_server_scope_live_request(const zend_async_scope_t *scope)
-{
-    for (uint32_t i = 0; i < scope->scopes.length; i++) {
-        if (false == ZEND_ASYNC_SCOPE_IS_COMPLETELY_DONE(scope->scopes.data[i])) {
-            return scope->scopes.data[i];
-        }
-    }
-
-    return NULL;
-}
-
-/* Lets the requests that began after `scope` was cancelled end within `grace_ms`. The completion of a
- * cancelled scope cannot be awaited, but it notifies each time one of its requests ends. */
-static void http_server_scope_await_late_requests(zend_async_scope_t *scope, zend_coroutine_t *co,
-                                                  const zend_ulong grace_ms)
-{
-    const uint64_t deadline = zend_hrtime() + (uint64_t) grace_ms * 1000000u;
-
-    while (http_server_scope_live_request(scope) != NULL) {
-        const uint64_t now = zend_hrtime();
-
-        if (now >= deadline
-            || !http_server_scope_await_completion(scope, co, (zend_ulong) ((deadline - now) / 1000000u) + 1)) {
-            return;
-        }
-    }
-}
-
-/* Cancels those requests: cancelling the scope again does not reach them. The handlers that were
- * cancelled with the scope are left to finish their finally blocks. */
-static void http_server_scope_cancel_late_requests(zend_async_scope_t *scope)
-{
-    for (uint32_t i = 0; i < scope->scopes.length; i++) {
-        zend_async_scope_t *const request_scope = scope->scopes.data[i];
-
-        if (false == ZEND_ASYNC_SCOPE_IS_COMPLETELY_DONE(request_scope)) {
-            request_scope->catch_or_cancel(request_scope, NULL, scope, NULL, false, false, true);
-
-            if (EG(exception)) {
-                zend_clear_exception();
-            }
-        }
-    }
-}
-
 /* Gives up server_scope and the reference on its object. The scope is freed at once when it is empty;
  * otherwise its coroutines are cancelled and it goes with the last of them. */
 static void http_server_release_scope(http_server_object *server)
@@ -2341,12 +2268,25 @@ static void http_server_release_scope(http_server_object *server)
     }
 }
 
+/* Whether what has just woken start() is a cancellation of the scope around it, which has cancelled the
+ * handlers too. A scope that lets its coroutines go on when it is cancelled makes them zombies: what
+ * wakes a zombie is a cancellation of its own, or one of the scope after Scope::asNotSafely(). */
+static bool http_server_was_cancelled_with_scope(const zend_coroutine_t *start, const bool around_was_cancelled)
+{
+    const zend_async_scope_t *const around = start->scope;
+
+    if (ZEND_COROUTINE_IS_ZOMBIE(start)) {
+        return false == ZEND_ASYNC_SCOPE_IS_DISPOSE_SAFELY(around);
+    }
+
+    return false == around_was_cancelled && ZEND_ASYNC_SCOPE_IS_CANCELLED(around);
+}
+
 /* Graceful-shutdown drain (issue #74): empty server_scope before it is
  * disposed. Runs on the start() coroutine after stop() wakes it — not inside
  * stop(), which may be called from a handler that lives in server_scope. Waits
  * for the scope within the grace window, then cancels it and awaits the
- * cancellation, all through the C scope API: no PHP frame holds the Scope
- * object, so a bailout inside the wait leaves no reference to it behind. */
+ * cancellation. */
 static void http_server_drain_scope(http_server_object *server)
 {
     zend_async_scope_t *const scope = server->server_scope;
@@ -2371,35 +2311,38 @@ static void http_server_drain_scope(http_server_object *server)
 
     const zend_ulong grace_ms = (zend_ulong) server->shutdown_timeout_s * 1000u;
 
-    /* The scope may be cancelled while the server goes on: a scope around start() that lets its
-     * coroutines go on was cancelled. The requests since then are owed the same as without that. Only a
-     * request with a scope of its own can be told from the cancelled ones. When a cancellation of
-     * the scope around start() has ended the server, there is no timeout. A graceful shutdown cancels every
-     * coroutine itself, also when it begins during the wait. */
-    const bool late_requests = ZEND_ASYNC_SCOPE_IS_CANCELLED(scope) && server->view.request_scope
-        && false == ZEND_ASYNC_SCOPE_IS_CLOSED(scope) && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN;
+    /* A cancellation of the scope around start() that has ended the server leaves no timeout. One that
+     * lets its coroutines go on, start() among them, takes no request's timeout away, before stop() or
+     * during it. A graceful shutdown cancels every coroutine itself. */
+    if (grace_ms > 0 && false == server->cancelled_with_scope
+        && false == (ZEND_ASYNC_GRACEFUL_SHUTDOWN && ZEND_ASYNC_SCOPE_IS_CANCELLED(scope))) {
+        const bool around_was_cancelled = ZEND_ASYNC_SCOPE_IS_CANCELLED(co->scope);
 
-    if (grace_ms > 0 && false == ZEND_ASYNC_SCOPE_IS_COMPLETED(scope)) {
-        http_server_scope_await_completion(scope, co, grace_ms);
-    } else if (grace_ms > 0 && late_requests && false == server->cancelled_with_scope) {
-        http_server_scope_await_late_requests(scope, co, grace_ms);
-    }
+        const http_server_scope_wait_t wait = http_server_scope_await_end(scope, co, grace_ms);
 
-    if (late_requests && false == ZEND_ASYNC_GRACEFUL_SHUTDOWN) {
-        http_server_scope_cancel_late_requests(scope);
-    }
-
-    /* server_scope is non-dispose-safely (see start()), so the cancel hard-
-     * terminates the handlers rather than zombifying them. A scope that an
-     * exception nobody caught has cancelled counts as completed while its
-     * handlers still end, and while requests that came later still run. */
-    if (false == ZEND_ASYNC_SCOPE_IS_COMPLETED(scope) || ZEND_ASYNC_SCOPE_IS_CANCELLED(scope)) {
-        ZEND_ASYNC_SCOPE_CANCEL(scope, NULL, false, ZEND_ASYNC_SCOPE_IS_DISPOSE_SAFELY(scope));
-        ZEND_ASYNC_SCOPE_AWAIT_AFTER_CANCELLATION(scope, co, NULL, NULL, NULL);
-
-        if (EG(exception)) {
-            zend_clear_exception();
+        if (wait == HTTP_SERVER_SCOPE_ENDED) {
+            server->scope_drained = true;
+            return;
         }
+
+        server->cancelled_with_scope = wait == HTTP_SERVER_SCOPE_AWAITER_CANCELLED
+            && http_server_was_cancelled_with_scope(co, around_was_cancelled);
+    }
+
+    http_server_scope_cancel(scope, false == server->cancelled_with_scope);
+
+    /* The engine ends the handlers without their finally blocks as soon as the awaiter is cancelled,
+     * so a cancellation of start() has to wait for them. */
+    const bool was_protected = ZEND_COROUTINE_IS_PROTECTED(co);
+    ZEND_COROUTINE_SET_PROTECTED(co);
+    ZEND_ASYNC_SCOPE_AWAIT_AFTER_CANCELLATION(scope, co, NULL, NULL, NULL);
+
+    if (false == was_protected) {
+        ZEND_COROUTINE_CLR_PROTECTED(co);
+    }
+
+    if (EG(exception)) {
+        zend_clear_exception();
     }
 
     server->scope_drained = true;
@@ -4333,8 +4276,7 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
     ZEND_ASYNC_EVENT_ADD_REF(wait_event);
 
     /* start() may run in a scope that was cancelled before it. */
-    const zend_async_scope_t *const around = coroutine->scope;
-    const bool around_was_cancelled = ZEND_ASYNC_SCOPE_IS_CANCELLED(around);
+    const bool around_was_cancelled = ZEND_ASYNC_SCOPE_IS_CANCELLED(coroutine->scope);
 
     /* Attach coroutine to wait event - will suspend until stop() resolves it */
     zend_async_resume_when(coroutine, server->wait_event, true,
@@ -4354,10 +4296,7 @@ static bool http_server_await_stop(http_server_object *server, bool *bailout)
         }
         ZEND_ASYNC_SUSPEND();
         if (EG(exception)) {
-            /* A scope that lets its coroutines go on when it is cancelled makes them zombies: what woke
-             * a zombie is a cancellation of its own. */
-            server->cancelled_with_scope = false == around_was_cancelled && ZEND_ASYNC_SCOPE_IS_CANCELLED(around)
-                && false == ZEND_COROUTINE_IS_ZOMBIE(coroutine);
+            server->cancelled_with_scope = http_server_was_cancelled_with_scope(coroutine, around_was_cancelled);
             zend_clear_exception();
         }
     } zend_catch {
