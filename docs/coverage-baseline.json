@@ -1,12 +1,12 @@
 {
   "totals": {
     "lines": {
-      "total": 28535,
-      "hit": 24795
+      "total": 28580,
+      "hit": 24840
     },
     "functions": {
-      "total": 2053,
-      "hit": 1938
+      "total": 2056,
+      "hit": 1941
     }
   },
   "files": {
@@ -162,8 +162,8 @@
     },
     "src/core/http_connection.h": {
       "lines": {
-        "total": 13,
-        "hit": 11
+        "total": 15,
+        "hit": 13
       },
       "functions": {
         "total": 0,
@@ -283,7 +283,7 @@
     "src/core/response_delivery.c": {
       "lines": {
         "total": 476,
-        "hit": 391
+        "hit": 393
       },
       "functions": {
         "total": 40,
@@ -302,12 +302,12 @@
     },
     "src/core/server_scope.c": {
       "lines": {
-        "total": 39,
-        "hit": 38
+        "total": 104,
+        "hit": 98
       },
       "functions": {
-        "total": 3,
-        "hit": 3
+        "total": 9,
+        "hit": 9
       }
     },
     "src/core/stats_registry.c": {
@@ -333,7 +333,7 @@
     "src/core/thread_queue.cc": {
       "lines": {
         "total": 122,
-        "hit": 98
+        "hit": 99
       },
       "functions": {
         "total": 30,
@@ -513,7 +513,7 @@
     "src/http3/http3_callbacks.c": {
       "lines": {
         "total": 1004,
-        "hit": 872
+        "hit": 871
       },
       "functions": {
         "total": 57,
@@ -553,7 +553,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 562
+        "hit": 569
       },
       "functions": {
         "total": 51,
@@ -792,12 +792,12 @@
     },
     "src/http_server_class.c": {
       "lines": {
-        "total": 3015,
-        "hit": 2558
+        "total": 2993,
+        "hit": 2532
       },
       "functions": {
-        "total": 160,
-        "hit": 154
+        "total": 157,
+        "hit": 151
       }
     },
     "src/http_server_config.c": {
