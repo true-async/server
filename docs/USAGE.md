@@ -780,6 +780,13 @@ await($server_co);
 fires the configured graceful drain, and resolves the `start()` blocker
 once all in-flight handlers finish (subject to `shutdown_timeout_s`).
 
+A handler still running after the timeout is cancelled, and `start()` returns
+when its `finally` blocks have run; they have `async.shutdown_grace` for that.
+A cancellation of the scope around `start()` does the same at once, without the
+timeout. A scope that lets its coroutines go on when it is cancelled, such as
+one made by `Scope::inherit()` in the main script, leaves the server running,
+and `stop()` gives every request its timeout as usual.
+
 ---
 
 ## 9. Multi-worker (built-in pool)
