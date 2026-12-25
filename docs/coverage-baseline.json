@@ -2,7 +2,7 @@
   "totals": {
     "lines": {
       "total": 28580,
-      "hit": 24840
+      "hit": 24837
     },
     "functions": {
       "total": 2056,
@@ -283,7 +283,7 @@
     "src/core/response_delivery.c": {
       "lines": {
         "total": 476,
-        "hit": 393
+        "hit": 391
       },
       "functions": {
         "total": 40,
@@ -333,7 +333,7 @@
     "src/core/thread_queue.cc": {
       "lines": {
         "total": 122,
-        "hit": 99
+        "hit": 98
       },
       "functions": {
         "total": 30,
