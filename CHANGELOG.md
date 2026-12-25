@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-25
+
 ### Fixed
 
 - **`stop()` dropped the requests in flight without their `finally` blocks when a scope around `start()` that lets its coroutines go on had been cancelled**, such as one made by `Scope::inherit()`. The shutdown timeout did not end them with a cancellation: 5 s after the scope was cancelled (`async.shutdown_grace`) they were ended where they stood, so rollbacks, unlocks and closes did not run. With a timeout of 3 s and a cancellation 300 ms after `stop()`, `start()` returned after 5.3 s with the handler dropped; now the handler is cancelled after 3 s, runs its `finally` block, and `start()` returns then. This holds for a cancellation before `stop()`, during it or repeated, for `dispose()` and `disposeSafely()`, for the coroutines a handler has started, and with `setRequestScope(false)`. Evidence: `core/163`, `core/166` to `core/169`.
