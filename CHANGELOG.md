@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A script whose server had survived a fatal error in a request ended with exit code 255**, although the server had answered that request with 500, had gone on and was stopped cleanly; systemd and Docker take that for a crash. It holds for `memory_limit`, a compile error and `max_execution_time` over HTTP/1, HTTP/2 and WebSocket, also during `stop()`. Now the exit code is the one the script had before the error: 0, or that of an `exit(5)` before it. An error that ends the server, and an `exit()`, an uncaught exception or a fatal error of the script itself, count as before. A `Future` that fails unnoticed after such an error sets 255 only with a php-async that knows of this; with an older one it is only a warning. Evidence: `core/171` to `core/174` and `core/181` get 255 in all 14 cases with such an error before and 0 after; `core/175`, `core/176`, `core/179`, `core/180`.
+
 ## [1.1.4] - 2026-12-25
 
 ### Fixed
