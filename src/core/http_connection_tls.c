@@ -159,6 +159,10 @@ void http_connection_tls_abandon_send(http_connection_t *conn)
 
     if (conn->io != NULL) {
         (void)shutdown(conn->io->descriptor.socket, SHUT_RDWR);
+#ifdef PHP_WIN32
+        /* There a pending send outlives shutdown() and waits for the peer to read. */
+        (void)CancelIoEx((HANDLE)conn->io->descriptor.socket, NULL);
+#endif
     }
 }
 
