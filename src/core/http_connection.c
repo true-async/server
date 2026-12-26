@@ -3395,14 +3395,17 @@ static void http_connection_dispatch_request(http_connection_t *conn, http_reque
 
 #ifdef PHP_WIN32
 __declspec(thread) bool http_bailout_caught = false;
+__declspec(thread) http_fatal_error_t http_fatal_error = {0};
 #else
 __thread bool http_bailout_caught = false;
+__thread http_fatal_error_t http_fatal_error = {0};
 #endif
 
 /* {{{ http_handler_log_bailout
  *
  * Shared bailout-firewall logger. Called from H1/H2/H3 handler-entry
  * zend_catch sites. See declaration in http_connection.h for contract.
+ * The error has failed one request: it is not left in the exit status.
  *
  * Three pieces of info we want at the catch site:
  *   1. The PHP-level cause — PG(last_error_message)/file/lineno are set
@@ -3432,6 +3435,8 @@ void http_handler_log_bailout(const char *proto, const void *coroutine,
 #else
     const long tid = (long) syscall(SYS_gettid);
 #endif
+    http_fatal_error_survived();
+
     http_oom_scope_t oom_scope;
     http_oom_scope_begin(&oom_scope);
 
@@ -3560,6 +3565,7 @@ void http_handler_coroutine_entry(void)
      *      run in async_coroutine_finalize → extended_dispose, which has
      *      its own zend_try and treats this case via ctx->handler_bailout. */
     http_bailout_state_t bailout_state;
+    http_fatal_error_forget();
     http_bailout_state_save(&bailout_state);
 
     zend_try

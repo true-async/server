@@ -517,6 +517,7 @@ static void http2_handler_coroutine_entry(void)
      * worker via should_start_graceful_shutdown. */
     volatile bool bailout = false;
     http_bailout_state_t bailout_state;
+    http_fatal_error_forget();
     http_bailout_state_save(&bailout_state);
 
     zend_try
@@ -2257,6 +2258,7 @@ static void ws_h2_handler_entry(void)
 
     /* Bailout firewall — see http_handler_log_bailout in http_connection.c. */
     http_bailout_state_t bailout_state;
+    http_fatal_error_forget();
     http_bailout_state_save(&bailout_state);
 
     zend_try

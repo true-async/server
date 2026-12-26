@@ -79,7 +79,14 @@ static zend_always_inline bool http_oom_take_handler_fatal(void)
         zend_clear_exception();
     }
 
+    const bool reported = EG(delayed_oom).state != ZEND_OOM_STATE_PENDING;
+
     http_oom_drop();
+
+    if (reported) {
+        http_fatal_error_survived();
+    }
+
     gc_protect(false);
     CG(unclean_shutdown) = http_bailout_caught;
     return true;

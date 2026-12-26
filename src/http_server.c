@@ -13,11 +13,13 @@
 #include "php.h"
 #include "php_ini.h"
 #include "zend_exceptions.h"
+#include "zend_observer.h"
 #include "ext/standard/info.h"
 #include "zend_smart_str.h"
 #include "php_http_server.h"
 #include "http1/http_parser.h"
 #include "core/body_pool.h"
+#include "core/bailout_guard.h"
 #ifdef HAVE_HTTP_COMPRESSION
 # include "compression/http_compression_pool.h"
 #endif
@@ -187,6 +189,30 @@ zend_module_entry true_async_server_module_entry = {
 ZEND_GET_MODULE(true_async_server)
 #endif
 
+/* Runs before the error is reported, which sets the status. */
+static void http_fatal_error_observer(int type, zend_string *filename, uint32_t lineno, zend_string *message)
+{
+	(void)filename; (void)lineno; (void)message;
+
+	if (!(type & E_FATAL_ERRORS)) {
+		return;
+	}
+
+	const zend_coroutine_t *const coroutine = ZEND_ASYNC_CURRENT_COROUTINE;
+
+	/* A second error of the coroutine, after one that an extension has swallowed as session_destroy()
+	 * does: the 255 is that of the first one. */
+	if (http_fatal_error.is_set && http_fatal_error.sets_status && http_fatal_error.coroutine == coroutine
+		&& EG(exit_status) == 255) {
+		return;
+	}
+
+	http_fatal_error.coroutine = coroutine;
+	http_fatal_error.exit_status = EG(exit_status);
+	http_fatal_error.is_set = true;
+	http_fatal_error.sets_status = !(type & (E_USER_ERROR | E_RECOVERABLE_ERROR));
+}
+
 /* {{{ PHP_MINIT_FUNCTION */
 PHP_MINIT_FUNCTION(http_server)
 {
@@ -203,6 +229,7 @@ PHP_MINIT_FUNCTION(http_server)
 	 * one per request. */
 	http_known_strings_minit();
 	http_log_minit();
+	zend_observer_error_register(http_fatal_error_observer);
 
 	/* Phase 1: Register classes */
 	http_request_class_register();

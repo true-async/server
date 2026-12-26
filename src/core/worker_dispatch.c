@@ -327,6 +327,7 @@ static void worker_dispatch_handler(void)
 
     volatile bool bailout = false;
     http_bailout_state_t bailout_state;
+    http_fatal_error_forget();
     http_bailout_state_save(&bailout_state);
 
     zend_try {
