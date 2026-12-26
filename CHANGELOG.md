@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An HTTP/3 client that lost the server's CONNECTION_CLOSE waited out its own timeout**: the server did not send `stateless_reset_token`, so a client still on its first connection ID ignored the stateless reset. Evidence: `h3/113`.
+
+### Changed
+
+- **CI and the Windows build use ngtcp2 1.27.0**, and 1.26 or newer is recommended: older versions can stall a connection for good after lost PATH_RESPONSE packets.
+
 ## [1.1.5] - 2026-12-26
 
 ### Fixed

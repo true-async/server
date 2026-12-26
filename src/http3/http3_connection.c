@@ -457,6 +457,18 @@ static http3_connection_t *http3_connection_accept(
     params.active_connection_id_limit = 7;
     params.original_dcid = orig_dcid;
     params.original_dcid_present = 1;
+
+    /* The client keeps the handshake CID until it migrates by itself, so
+     * without this token it ignores our reset for that CID and waits out its
+     * idle timeout (RFC 9000 §18.2). NEW_CONNECTION_ID covers the other CIDs. */
+    const uint8_t *const sr_key = http3_listener_sr_key(listener);
+
+    if (sr_key != NULL) {
+        http3_packet_compute_sr_token(sr_key, c->scid, c->scidlen,
+                                      params.stateless_reset_token);
+        params.stateless_reset_token_present = 1;
+    }
+
     /* When this Initial arrived after a Retry, the client's current DCID
      * equals the SCID we picked in the Retry packet — advertise it to
      * the client so it can authenticate that we are the same server

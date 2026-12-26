@@ -15,7 +15,7 @@ if "%DEPS%" == "" (
 )
 
 set NGHTTP3_VERSION=1.15.0
-set NGTCP2_VERSION=1.22.1
+set NGTCP2_VERSION=1.27.0
 set WORK=C:\h3-build
 set PREFIX=%WORK%\install
 
