@@ -1,8 +1,8 @@
 {
   "totals": {
     "lines": {
-      "total": 28611,
-      "hit": 24889
+      "total": 28615,
+      "hit": 24884
     },
     "functions": {
       "total": 2057,
@@ -522,8 +522,8 @@
     },
     "src/http3/http3_connection.c": {
       "lines": {
-        "total": 406,
-        "hit": 351
+        "total": 410,
+        "hit": 355
       },
       "functions": {
         "total": 15,
@@ -553,7 +553,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 570
+        "hit": 564
       },
       "functions": {
         "total": 51,
@@ -573,7 +573,7 @@
     "src/http3/http3_static_response.c": {
       "lines": {
         "total": 248,
-        "hit": 188
+        "hit": 185
       },
       "functions": {
         "total": 17,
