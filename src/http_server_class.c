@@ -666,12 +666,6 @@ struct http_server_object {
     bool                     hot_reload_stopping; /* orchestrators must exit */
     uint32_t                 hot_reload_run;      /* counts start(): an orchestrator of an earlier one must exit too */
 
-    /* Transit sidecar — non-NULL only in the persistent shell created by
-     * transfer_obj(TRANSFER). Holds pemalloc-copied closures so the LOAD
-     * side can rebuild fcall_t entries in the destination thread's heap.
-     * Always NULL in the source thread's emalloc object. */
-    void                    *transit_handlers;
-
     /* Pemalloc'd http_server_transit_static_t side-car (issue #13).
      * Holds pre-addref'd shared mount pointers from TRANSFER; the LOAD
      * path addrefs once more into the worker's emalloc array. NULL
@@ -2510,8 +2504,6 @@ typedef struct pool_retired_cohort_s {
     int                           count;
 } pool_retired_cohort_t;
 
-static void http_server_release_worker_shell(zval *transit);
-
 /* Releases the futures of `ctxs` that have resolved and returns how many have
  * not. A resolved future has already run pool_worker_done_cb; releasing one that
  * has not would drop its completion and leave pool_await_state->pending above
@@ -4033,7 +4025,7 @@ static int http_server_start_pool_body(http_server_object *server,
         if (UNEXPECTED(EG(exception))) {
             /* Roll back transfers we already did. */
             for (int j = 0; j <= i; j++) {
-                http_server_release_worker_shell(&ctxs[j].server_transit);
+                ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&ctxs[j].server_transit);
             }
 
             pefree(ctxs, 1);
@@ -5575,7 +5567,7 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
 
         if (UNEXPECTED(EG(exception))) {
             for (int j = 0; j <= i; j++) {
-                http_server_release_worker_shell(&fresh[j].server_transit);
+                ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&fresh[j].server_transit);
             }
 
             pefree(fresh, 1);
@@ -5611,7 +5603,7 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
         }
 
         for (int i = 0; i < workers; i++) {
-            http_server_release_worker_shell(&fresh[i].server_transit);
+            ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&fresh[i].server_transit);
         }
 
         pefree(fresh, 1);
@@ -5626,7 +5618,7 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
         st->pending -= workers;
 
         for (int i = 0; i < workers; i++) {
-            http_server_release_worker_shell(&fresh[i].server_transit);
+            ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&fresh[i].server_transit);
         }
 
         pefree(fresh, 1);
@@ -5645,7 +5637,7 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
         st->pending -= workers;
 
         for (int i = 0; i < workers; i++) {
-            http_server_release_worker_shell(&fresh[i].server_transit);
+            ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&fresh[i].server_transit);
         }
 
         pefree(fresh, 1);
@@ -5667,7 +5659,7 @@ ZEND_METHOD(TrueAsync_HttpServer, reload)
     pool_worker_ctx_t *old_ctxs = server->pool_worker_ctx;
 
     for (int i = 0; i < workers; i++) {
-        http_server_release_worker_shell(&old_ctxs[i].server_transit);
+        ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&old_ctxs[i].server_transit);
         ZVAL_UNDEF(&old_ctxs[i].server_transit);
     }
 
@@ -6899,7 +6891,7 @@ static zend_object *http_server_create(zend_class_entry *ce)
     server->pool_ctl_slot = -1;
     /* All other fields are pecalloc-zeroed: running=false, stopping=false,
      * server_scope/scope_object/wait_event=NULL, counters/view zeroed,
-     * listeners[] zeroed, transit_handlers=NULL, etc. */
+     * listeners[] zeroed, transit_static_mounts=NULL, etc. */
 
     php->server = server;
     zend_object_std_init(&php->std, ce);
@@ -7099,7 +7091,7 @@ static void http_server_teardown(http_server_object *server)
     if (server->pool_worker_ctx != NULL) {
         pool_worker_ctx_t *ctxs = server->pool_worker_ctx;
         for (int i = 0; i < server->pool_worker_ctx_count; i++) {
-            http_server_release_worker_shell(&ctxs[i].server_transit);
+            ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&ctxs[i].server_transit);
         }
 
         pefree(ctxs, 1);
@@ -7218,18 +7210,13 @@ static void http_server_state_finalize(http_server_object *server)
  * invariant simple.
  * ========================================================================== */
 
-typedef struct {
-    http_protocol_type_t protocol;
-    zval                 closure;  /* IS_OBJECT, persistent-transferred Closure */
-} http_server_transit_handler_t;
-
-/* Four protocol slots matches http_protocol_type_t (excluding UNKNOWN). */
-#define HTTP_SERVER_TRANSIT_MAX 4
-
-typedef struct {
-    http_server_transit_handler_t entries[HTTP_SERVER_TRANSIT_MAX];
-    size_t                        count;
-} http_server_transit_handlers_t;
+/* The values a transit shell carries live in its property slots, as a WeakMap's do:
+ * the config, then the handler of each protocol. The release of the engine walks
+ * them in one pass with the rest of the graph, so a handler that captured $server
+ * or the config frees nothing twice. */
+#define HTTP_SERVER_TRANSIT_CONFIG           0
+#define HTTP_SERVER_TRANSIT_HANDLER(protocol) (1 + (uint32_t)(protocol))
+#define HTTP_SERVER_TRANSIT_SLOTS            HTTP_SERVER_TRANSIT_HANDLER(HTTP_PROTOCOL_UNKNOWN)
 
 /* Persistent side-car for static-handler fan-out across worker threads
  * (issue #13). Each entry is a pointer into a refcounted persistent
@@ -7257,60 +7244,14 @@ static void http_server_transit_static_release(http_server_transit_static_t *t)
     pefree(t, 1);
 }
 
-/* Release one worker transit shell INCLUDING the pemalloc'd C-state that
- * transfer_obj(TRANSFER) hung off the wrapper — the engine's generic release
- * frees only the wrapper graph, so the C-state and its side-cars leaked one
- * set per shell (#93 found it: ~10KB per reload rotation). Safe both before
- * and after LOAD (consumed closures release as empty skeletons). */
-static void http_server_release_worker_shell(zval *transit)
+/* Free the C state that transfer_obj(TRANSFER) hung off a transit shell. The engine
+ * calls for it once per shell, whether the shell was loaded or not, and frees the
+ * shell and its slots itself. */
+static void http_server_release_transit_state(http_server_object *shell)
 {
-    if (Z_TYPE_P(transit) != IS_OBJECT) {
-        ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(transit);
-
-        return;
-    }
-
-    http_server_object *shell = http_server_from_obj(Z_OBJ_P(transit));
-
     pool_ctl_release(shell->pool_ctl);
-    shell->pool_ctl = NULL;
-
     room_hub_release(shell->topic_hub);
-    shell->topic_hub = NULL;
-
     http_listen_set_release(shell->listen_set);
-    shell->listen_set = NULL;
-
-    http_server_transit_handlers_t *th = shell->transit_handlers;
-
-    /* Release every transferred root of this shell — config, each handler closure,
-     * and the shell object itself — under ONE visited set. A handler that captured
-     * $server carries a bound var pointing at the SAME transferred object as
-     * `transit` (xlat-deduped when the shell was transferred); releasing the roots
-     * a call each — a fresh visited set per call — freed that shared object twice
-     * (the shutdown-while-un-LOADed double-free). Roots are gathered before the
-     * release and `th`/`shell` freed after, since the release reads them. */
-    zval  *roots[HTTP_SERVER_TRANSIT_MAX + 2];
-    size_t n = 0;
-
-    if (Z_TYPE(shell->config) == IS_OBJECT) {
-        roots[n++] = &shell->config;
-    }
-
-    if (th != NULL) {
-        for (size_t i = 0; i < th->count; i++) {
-            roots[n++] = &th->entries[i].closure;
-        }
-    }
-
-    roots[n++] = transit;
-
-    ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVALS(roots, n);
-
-    if (th != NULL) {
-        pefree(th, 1);
-    }
-
     http_server_transit_static_release(
         (http_server_transit_static_t *) shell->transit_static_mounts);
     http_rate_limits_transit_release(shell->transit_rate_limits);
@@ -7325,8 +7266,11 @@ static zend_object *http_server_transfer_obj(
     zend_object_transfer_default_fn default_fn)
 {
     if (kind == ZEND_OBJECT_TRANSFER_RELEASE) {
-        /* The server owns its shells and frees them in
-         * http_server_release_worker_shell; releasing here would double-free. */
+        struct http_server_php *shell_php = http_server_php_from_obj(object);
+
+        http_server_release_transit_state(shell_php->server);
+        shell_php->server = NULL;
+
         return NULL;
     }
 
@@ -7347,11 +7291,14 @@ static zend_object *http_server_transfer_obj(
             return NULL;
         }
 
-        /* default_fn pemallocs a raw shell sized for our wrapper. We
-         * then pemalloc a fresh C-state and link it into the wrapper.
-         * Post-split: the wrapper holds only `server*` + `std`, the
-         * full server fields live in the separately-allocated core. */
-        zend_object *dst = default_fn(object, ctx, sizeof(struct http_server_php));
+        /* default_fn pemallocs a raw shell sized for our wrapper and the
+         * slots. We then pemalloc a fresh C-state and link it into the
+         * wrapper: it holds only `server*` + `std`, the full server fields
+         * live in the separately-allocated core. */
+        zend_object *dst = default_fn(object, ctx,
+            offsetof(struct http_server_php, std)
+            + offsetof(zend_object, properties_table)
+            + HTTP_SERVER_TRANSIT_SLOTS * sizeof(zval));
 
         if (UNEXPECTED(dst == NULL)) {
             return NULL;
@@ -7362,18 +7309,23 @@ static zend_object *http_server_transfer_obj(
         dst_shell->refcount = 1;
         dst_php->server = dst_shell;
 
-        /* Recursive zval transfer dispatches to HttpServerConfig's transfer_obj,
-         * which just addrefs the frozen shared snapshot — cheap. */
-        if (Z_TYPE(src->config) == IS_OBJECT) {
-            ZEND_ASYNC_THREAD_TRANSFER_ZVAL(ctx, &dst_shell->config, &src->config);
-
-            if (UNEXPECTED(ctx->error)) {
-                return NULL;
-            }
+        /* In transit `handlers` is the number of slots the release walks. */
+        for (uint32_t i = 0; i < HTTP_SERVER_TRANSIT_SLOTS; i++) {
+            ZVAL_UNDEF(&dst->properties_table[i]);
         }
 
-        http_server_transit_handlers_t *transit =
-            pecalloc(1, sizeof(*transit), 1);
+        dst->handlers = (const zend_object_handlers *)(uintptr_t) HTTP_SERVER_TRANSIT_SLOTS;
+
+        /* On an error the shell goes back as it is, and the engine releases it.
+         *
+         * Recursive zval transfer dispatches to HttpServerConfig's transfer_obj,
+         * which just addrefs the frozen shared snapshot — cheap. */
+        ZEND_ASYNC_THREAD_TRANSFER_ZVAL(
+            ctx, &dst->properties_table[HTTP_SERVER_TRANSIT_CONFIG], &src->config);
+
+        if (UNEXPECTED(ctx->error)) {
+            return dst;
+        }
 
         zend_string *key;
         zval *entry;
@@ -7382,29 +7334,22 @@ static zend_object *http_server_transfer_obj(
                 continue;
             }
 
-            if (transit->count >= HTTP_SERVER_TRANSIT_MAX) {
-                break;
+            const http_protocol_type_t protocol = http_protocol_string_to_type(ZSTR_VAL(key));
+
+            if (UNEXPECTED(protocol == HTTP_PROTOCOL_UNKNOWN)) {
+                continue;
             }
 
             const zend_fcall_t *fcall = (const zend_fcall_t *) Z_PTR_P(entry);
 
-            zval transferred;
-            ZVAL_UNDEF(&transferred);
-            ZEND_ASYNC_THREAD_TRANSFER_ZVAL(ctx, &transferred, &fcall->fci.function_name);
+            ZEND_ASYNC_THREAD_TRANSFER_ZVAL(
+                ctx, &dst->properties_table[HTTP_SERVER_TRANSIT_HANDLER(protocol)],
+                &fcall->fci.function_name);
 
             if (UNEXPECTED(ctx->error)) {
-                /* Sidecar + partial transfers leak on this path. Rare: only
-                 * happens on deep-transfer errors (depth, resource, ref). */
-                return NULL;
+                return dst;
             }
-
-            transit->entries[transit->count].protocol =
-                http_protocol_string_to_type(ZSTR_VAL(key));
-            ZVAL_COPY_VALUE(&transit->entries[transit->count].closure, &transferred);
-            transit->count++;
         } ZEND_HASH_FOREACH_END();
-
-        dst_shell->transit_handlers = transit;
 
         /* Static handlers (issue #13). Mounts are persistent +
          * atomic-refcounted shared snapshots: the side-car owns one ref
@@ -7483,66 +7428,68 @@ static zend_object *http_server_transfer_obj(
     dst_obj->pool_ctl_slot = -1;
     pool_ctl_addref(dst_obj->pool_ctl);
 
-    if (Z_TYPE(src_shell->config) == IS_OBJECT) {
+    const zval *slot_config = &object->properties_table[HTTP_SERVER_TRANSIT_CONFIG];
+
+    if (Z_TYPE_P(slot_config) == IS_OBJECT) {
         /* create_object zeroed dst->config; drop the UNDEF and install loaded. */
         zval loaded_config;
-        ZEND_ASYNC_THREAD_LOAD_ZVAL(ctx, &loaded_config, &src_shell->config);
+        ZEND_ASYNC_THREAD_LOAD_ZVAL(ctx, &loaded_config, slot_config);
         zval_ptr_dtor(&dst_obj->config);
         ZVAL_COPY_VALUE(&dst_obj->config, &loaded_config);
     }
 
-    http_server_transit_handlers_t *transit =
-        (http_server_transit_handlers_t *) src_shell->transit_handlers;
+    for (uint32_t i = 0; i < HTTP_PROTOCOL_UNKNOWN; i++) {
+        const http_protocol_type_t protocol = (http_protocol_type_t) i;
+        const zval *slot = &object->properties_table[HTTP_SERVER_TRANSIT_HANDLER(protocol)];
 
-    if (transit) {
-        for (size_t i = 0; i < transit->count; i++) {
-            zval closure_zv;
-            ZEND_ASYNC_THREAD_LOAD_ZVAL(ctx, &closure_zv, &transit->entries[i].closure);
+        if (Z_TYPE_P(slot) == IS_UNDEF) {
+            continue;
+        }
 
-            if (Z_TYPE(closure_zv) != IS_OBJECT) {
-                zval_ptr_dtor(&closure_zv);
-                continue;
-            }
+        zval closure_zv;
+        ZEND_ASYNC_THREAD_LOAD_ZVAL(ctx, &closure_zv, slot);
 
-            zend_fcall_t *fcall = ecalloc(1, sizeof(*fcall));
-            fcall->fci.size = sizeof(fcall->fci);
-            ZVAL_COPY_VALUE(&fcall->fci.function_name, &closure_zv);
+        if (Z_TYPE(closure_zv) != IS_OBJECT) {
+            zval_ptr_dtor(&closure_zv);
+            continue;
+        }
 
-            /* zend_is_callable_ex populates fci_cache from the closure so
-             * later http_protocol_get_handler + zend_call_function works. */
-            char *error_str = NULL;
+        zend_fcall_t *fcall = ecalloc(1, sizeof(*fcall));
+        fcall->fci.size = sizeof(fcall->fci);
+        ZVAL_COPY_VALUE(&fcall->fci.function_name, &closure_zv);
 
-            if (!zend_is_callable_ex(&fcall->fci.function_name, NULL, 0, NULL,
-                                     &fcall->fci_cache, &error_str)) {
-                if (error_str) {
-                    efree(error_str);
-                }
+        /* zend_is_callable_ex populates fci_cache from the closure so
+         * later http_protocol_get_handler + zend_call_function works. */
+        char *error_str = NULL;
 
-                zval_ptr_dtor(&fcall->fci.function_name);
-                efree(fcall);
-                continue;
-            }
-
+        if (!zend_is_callable_ex(&fcall->fci.function_name, NULL, 0, NULL,
+                                 &fcall->fci_cache, &error_str)) {
             if (error_str) {
                 efree(error_str);
             }
 
-            /* add_handler addrefs function_name (one ref = HashTable ownership).
-             * We then drop our local ref so the closure is owned solely by the
-             * HashTable entry; its handler_entry_dtor releases it on cleanup. */
-            http_protocol_add_handler(&dst_obj->protocol_handlers,
-                transit->entries[i].protocol, fcall);
-            zval_ptr_dtor(&closure_zv);
-
-            /* Mirror the protocol_mask bookkeeping that the addXHandler
-             * methods do at registration time. The mask is what
-             * detect_and_assign_protocol() consults to decide whether to
-             * dispatch a parsed request to user code; without this, the
-             * loaded handler sits in the HashTable but plain HTTP/1
-             * requests are silently dropped on each worker thread. */
-            dst_obj->view.protocol_mask |=
-                http_protocol_registration_mask(transit->entries[i].protocol);
+            zval_ptr_dtor(&fcall->fci.function_name);
+            efree(fcall);
+            continue;
         }
+
+        if (error_str) {
+            efree(error_str);
+        }
+
+        /* add_handler addrefs function_name (one ref = HashTable ownership).
+         * We then drop our local ref so the closure is owned solely by the
+         * HashTable entry; its handler_entry_dtor releases it on cleanup. */
+        http_protocol_add_handler(&dst_obj->protocol_handlers, protocol, fcall);
+        zval_ptr_dtor(&closure_zv);
+
+        /* Mirror the protocol_mask bookkeeping that the addXHandler
+         * methods do at registration time. The mask is what
+         * detect_and_assign_protocol() consults to decide whether to
+         * dispatch a parsed request to user code; without this, the
+         * loaded handler sits in the HashTable but plain HTTP/1
+         * requests are silently dropped on each worker thread. */
+        dst_obj->view.protocol_mask |= http_protocol_registration_mask(protocol);
     }
 
     /* Static handlers (issue #13). Worker addrefs each shared mount
