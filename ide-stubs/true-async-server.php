@@ -12,7 +12,7 @@
  * and functions the extension registers.
  *
  * @since      8.6
- * @version    1.1.4
+ * @version    1.1.5
  * @link       https://github.com/true-async/server
  */
 
