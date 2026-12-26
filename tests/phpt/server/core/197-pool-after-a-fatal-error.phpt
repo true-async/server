@@ -11,6 +11,7 @@ memory_limit=32M
  * later request waited for ever. */
 
 use Async\Pool;
+use function Async\await;
 use function Async\delay;
 use function Async\spawn;
 
@@ -44,6 +45,24 @@ function fail_with(callable $fail): void
     });
 }
 
+/* Nothing else is reported after the error then, which would take the place of its backtrace. */
+function fail_in_a_coroutine_that_the_request_awaits(): void
+{
+    $pool = new Pool(factory: static fn() => new ArrayObject(), max: 1);
+
+    serve(static function () use ($pool): void {
+        try {
+            await(spawn(static function () use ($pool): void {
+                query($pool->acquire(5000), static fn($connection) => trigger_error('mine', E_USER_ERROR));
+            }));
+        } catch (Error $e) {
+            echo $e->getMessage(), ' ';
+        }
+    }, static function (int $port) use ($pool): void {
+        echo get($port, '/fail'), ' ', get($port, '/fail'), ' ', $pool->activeCount(), ' in use, ';
+    });
+}
+
 run_cases([
     'memory_limit' => static fn() => fail_with(static fn() => pass_memory_limit()),
     'time limit' => static fn() => fail_with(static function (): void {
@@ -61,6 +80,7 @@ run_cases([
         });
         trigger_error('mine', E_USER_ERROR);
     }),
+    'in a coroutine that the request awaits' => 'fail_in_a_coroutine_that_the_request_awaits',
 ]);
 ?>
 --EXPECTF--
@@ -69,3 +89,4 @@ time limit: 500 500 500 500 0 idle, start() has returned, the script has ended; 
 E_USER_ERROR: 500 500 500 500 0 idle, start() has returned, the script has ended; exit status 0, survived
 compile error: 500 500 500 500 0 idle, start() has returned, the script has ended; exit status 0, survived
 another coroutine releases it: 500 500 500 500 2 idle, start() has returned, the script has ended; exit status 0, survived
+in a coroutine that the request awaits: mine 200 mine 200 0 in use, start() has returned, the script has ended; exit status 0

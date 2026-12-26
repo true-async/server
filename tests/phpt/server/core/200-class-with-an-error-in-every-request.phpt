@@ -27,6 +27,8 @@ function declare_in_a_function(): void
 }
 
 $declare = [
+    /* This file is one of opcache in each case, eval() is not. */
+    'anonymous, in eval()' => [eval('return static fn() => (new class implements Shape { public function run(): string { return "ran "; } })->run();')],
     'anonymous, interface' => [static fn() => (new class implements Shape { public function run(): string { return 'ran '; } })->run()],
     'anonymous, abstract' => [static fn() => (new class extends Base { public function run(): string { return 'ran '; } })->run()],
     'anonymous, signature' => [static fn() => (new class extends Base {
@@ -60,7 +62,13 @@ foreach ($declare as $name => $declaration) {
             $is_opcache || ini_set('opcache.enable', 0);
             serve(static function ($request) use ($fail, $class): void {
                 if (!$request->getQueryParam('use')) {
-                    echo $fail(), 'declared ';
+                    try {
+                        echo $fail(), 'declared ';
+                    } catch (Error $e) {
+                        /* A fatal error is not caught: this one is of what was left of the class. */
+                        echo 'went on: ', $e->getMessage(), ' ';
+                    }
+
                     return;
                 }
 
@@ -120,6 +128,8 @@ foreach (['' => false, ', opcache' => true] as $suffix => $is_opcache) {
 run_cases($cases);
 ?>
 --EXPECT--
+anonymous, in eval(): 500 500 500, start() has returned, the script has ended; exit status 0, survived
+anonymous, in eval(), opcache: 500 500 500, start() has returned, the script has ended; exit status 0, survived
 anonymous, interface: 500 500 500, start() has returned, the script has ended; exit status 0, survived
 anonymous, interface, opcache: 500 500 500, start() has returned, the script has ended; exit status 0, survived
 anonymous, abstract: 500 500 500, start() has returned, the script has ended; exit status 0, survived

@@ -1,5 +1,5 @@
 --TEST--
-HttpServer: every request that includes a file with a fatal error gets the error, and the repaired file works
+HttpServer: every request that includes a file with a fatal error gets the error, and the repaired class works
 --EXTENSIONS--
 true_async_server
 true_async
@@ -10,7 +10,8 @@ opcache.file_update_protection=0
 opcache.revalidate_freq=0
 --FILE--
 <?php
-/* include_once took the file for included after the first request, and the others went on without it. */
+/* include_once took the file for included after the first request, and the others went on without it. What a file has
+ * declared before the error stays: a file with functions needs a reload() after the repair, so these have a class only. */
 
 require __DIR__ . '/_exit_status.inc';
 
@@ -20,7 +21,7 @@ use function Async\spawn;
 
 interface Shape { public function area(int $scale): int; }
 
-const GOOD = '<?php function helper() { return 1; } class Side {} class Square implements Shape { public function area(int $scale): int { return 4; } }';
+const GOOD = '<?php class Square implements Shape { public function area(int $scale): int { return 4; } }';
 const BROKEN = [
     'compile error' => ['return 4;', 'break;'],
     'syntax error' => ['return 4;', 'return 4'],
@@ -76,6 +77,51 @@ foreach ($includes as $name => $include) {
     }
 }
 
+/* The files that need a file with an error are not included either. */
+foreach (['compile error' => 'function broken() { break; }', 'syntax error' => 'function broken( { }'] as $error => $code) {
+    $cases["$error in a file that the file includes"] = static function () use ($code): void {
+        $file = __DIR__ . '/199.' . getmypid() . '.inc';
+        write($file, "<?php require_once '$file.2'; echo 'included ';");
+        write("$file.2", "<?php $code");
+        serve(static function ($request, $response) use ($file): void {
+            try {
+                require_once $file;
+                echo 'went on ';
+            } catch (ParseError) {
+                $response->setStatusCode(501);
+            }
+        }, static function (int $port) use ($file): void {
+            echo get($port, '/fail'), ' ', get($port, '/fail'), ', repaired ';
+            write("$file.2", '<?php');
+            echo get($port, '/fail'), ' ', get($port, '/fail'), ', ';
+        });
+        unlink($file);
+        unlink("$file.2");
+    };
+    $cases["$error in the file of the parent class"] = static function () use ($code): void {
+        $directory = sys_get_temp_dir() . '/async_server_199_' . getmypid();
+        mkdir($directory);
+        write("$directory/Child.php", '<?php class Child extends Father {}');
+        write("$directory/Father.php", "<?php $code");
+        spl_autoload_register(static function (string $class) use ($directory): void {
+            require_once "$directory/$class.php";
+        });
+        serve(static function ($request, $response): void {
+            try {
+                echo get_parent_class(new Child()), ' ';
+            } catch (ParseError) {
+                $response->setStatusCode(501);
+            }
+        }, static function (int $port) use ($directory): void {
+            echo get($port, '/fail'), ' ', get($port, '/fail'), ', repaired ';
+            write("$directory/Father.php", '<?php class Father {}');
+            echo get($port, '/fail'), ' ', get($port, '/fail'), ', ';
+        });
+        array_map('unlink', glob("$directory/*"));
+        rmdir($directory);
+    };
+}
+
 /* The second request waits for the file while the first one runs it, and fails for itself. */
 $cases['a request that waits for the file'] = static function (): void {
     $is_waiting = false;
@@ -100,7 +146,7 @@ $cases['a request that waits for the file'] = static function (): void {
     unlink($file);
 };
 
-/* What the broken files have declared goes from the middle of the tables, and opcache counts what a new file adds. */
+/* opcache counts what a new file adds to the tables. */
 foreach (['' => false, ', opcache' => true] as $suffix => $is_opcache) {
     $cases["good files between broken ones$suffix"] = static function () use ($is_opcache): void {
         $is_opcache || ini_set('opcache.enable', 0);
@@ -155,6 +201,10 @@ an autoloader, syntax error: 501 501 501, repaired 4 200 4 200, start() has retu
 an autoloader, syntax error, opcache: 501 501 501, repaired 4 200 4 200, start() has returned, the script has ended; exit status 0
 an autoloader, incompatible method: 500 500 500, repaired 4 200 4 200, start() has returned, the script has ended; exit status 0, survived
 an autoloader, incompatible method, opcache: 500 500 500, repaired 4 200 4 200, start() has returned, the script has ended; exit status 0, survived
+compile error in a file that the file includes: 500 500, repaired included went on 200 went on 200, start() has returned, the script has ended; exit status 0, survived
+compile error in the file of the parent class: 500 500, repaired Father 200 Father 200, start() has returned, the script has ended; exit status 0, survived
+syntax error in a file that the file includes: 501 501, repaired included went on 200 went on 200, start() has returned, the script has ended; exit status 0
+syntax error in the file of the parent class: 501 501, repaired Father 200 Father 200, start() has returned, the script has ended; exit status 0
 a request that waits for the file: 500 500 200, start() has returned, the script has ended; exit status 0, survived
 good files between broken ones: {"500":150,"200":150}, start() has returned, the script has ended; exit status 0, survived
 good files between broken ones, opcache: {"500":150,"200":150}, start() has returned, the script has ended; exit status 0, survived
