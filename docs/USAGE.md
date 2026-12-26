@@ -743,7 +743,9 @@ The shape is **nested**, not flat — per-worker slots plus a summed total:
 
 `*_total` fields are monotonic counters (and survive a pool reload);
 `conns_active_*`, `active_requests`, `h2_streams_active` are point-in-time
-gauges. Build any exposition format (Prometheus, OTLP, StatsD) in PHP on top of
+gauges. A request is counted when it has ended, just after its answer was
+written, so a client can have the answer a moment before the count shows it.
+Build any exposition format (Prometheus, OTLP, StatsD) in PHP on top of
 this array — the server ships no embedded exporter. See
 `examples/observability-server.php` for a Prometheus `/metrics` endpoint.
 
