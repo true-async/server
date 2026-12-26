@@ -12,6 +12,7 @@ memory_limit=32M
 
 require __DIR__ . '/_exit_status.inc';
 
+use Async\Scope;
 use function Async\delay;
 use function Async\spawn;
 
@@ -39,12 +40,14 @@ function fail_beside_a_handler(callable $fail): void
 run_cases([
     'memory_limit outside the server' => static fn() => fail_beside_a_handler('pass_memory_limit'),
     'compile error outside the server' => static fn() => fail_beside_a_handler('fail_to_compile'),
-    'memory_limit in a coroutine of a handler' => static fn() => serve(static function (): void {
-        spawn('pass_memory_limit');
+    'memory_limit in a scope of its own' => static fn() => serve(static function (): void {
+        $scope = new Scope();
+        $scope->spawn('pass_memory_limit');
         delay(60000);
     }, static fn(int $port) => get($port, '/fail')),
-    'compile error in a coroutine of a handler' => static fn() => serve(static function (): void {
-        spawn('fail_to_compile');
+    'compile error in a scope of its own' => static fn() => serve(static function (): void {
+        $scope = new Scope();
+        $scope->spawn('fail_to_compile');
         delay(60000);
     }, static fn(int $port) => get($port, '/fail')),
     /* The time limit passes while usort() goes on after the first error. If it passes before that on a
@@ -68,6 +71,6 @@ run_cases([
 --EXPECTF--
 memory_limit outside the server: 500, ; exit status 255, survived
 compile error outside the server: 500, ; exit status 255, survived
-memory_limit in a coroutine of a handler: ; exit status 255%S
-compile error in a coroutine of a handler: ; exit status 255%S
+memory_limit in a scope of its own: ; exit status 255%S
+compile error in a scope of its own: ; exit status 255%S
 memory_limit and the time limit in one handler: %r(; exit status 255|500 200, start\(\) has returned, the script has ended; exit status 0)%r%S

@@ -1,5 +1,5 @@
 --TEST--
-HttpServer: a fatal error outside a handler ends a server without workers with its transport closed
+HttpServer: a fatal error outside every request ends a server without workers with its transport closed
 --EXTENSIONS--
 true_async_server
 true_async
@@ -7,10 +7,11 @@ true_async
 memory_limit=32M
 --FILE--
 <?php
-/* The error ends every coroutine, start() among them. start() left its listener
+/* The error of a coroutine in a scope of its own ends every coroutine, start() among them. start() left its listener
  * and connections armed for request shutdown: a debug build failed an assertion
  * ("The event loop must be stopped"), a release build could read from a client
  * after the object store was gone and crash. */
+use Async\Scope;
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
 use function Async\delay;
@@ -22,7 +23,8 @@ $port = tas_free_port();
 $server = new HttpServer((new HttpServerConfig())->addListener('127.0.0.1', $port));
 
 $server->addHttpHandler(function ($req, $res) {
-    spawn(function () {
+    $scope = new Scope();
+    $scope->spawn(function () {
         $data = str_repeat('x', 40 * 1024 * 1024);
         echo strlen($data);
     });

@@ -67,4 +67,4 @@ run_cases([
 then memory_limit: swallowed 500 200, start() has returned, the script has ended; exit status 0, survived
 then a compile error: swallowed 500 200, start() has returned, the script has ended; exit status 0, survived
 the first one in a coroutine of the script: swallowed 500 200, start() has returned, the script has ended; exit status 255, survived
-the first one in another request: swallowed 200 200 200 200 500 start() has returned, the script has ended; exit status 255, survived
+the first one in another request: swallowed 200 200 200 200 500 start() has returned, the script has ended; exit status 0, survived

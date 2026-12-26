@@ -13,6 +13,7 @@ memory_limit=32M
  * teardown disposes the server scope, which cancels the parked handler and
  * queues it; the unwinding must take it off the queue before it unwinds it,
  * or the handler runs a second time on a freed context (SIGSEGV). */
+use Async\Scope;
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
 use function Async\delay;
@@ -30,7 +31,8 @@ $config = (new HttpServerConfig())
 $server = new HttpServer($config);
 $server->addHttpHandler(function ($req, $res) {
     if ($req->getPath() === '/slow') {
-        spawn(function () {
+        $scope = new Scope();
+        $scope->spawn(function () {
             delay(800);
             $a = [];
             for (;;) {

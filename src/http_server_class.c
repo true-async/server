@@ -4674,6 +4674,10 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
     ZEND_ASYNC_SCOPE_CLR_DISPOSE_SAFELY(server->server_scope);
     ZEND_ASYNC_SCOPE_SET_OWNER_PINNED(server->server_scope);
 
+    /* A fatal error of a request ends the coroutine it happens in: the handler, one the handler has started,
+     * a finally() handler or an output callback that runs after it. The others and the server go on. */
+    ZEND_ASYNC_SCOPE_SET_FAILS_ALONE(server->server_scope);
+
     /* Keep our own pointer to the scope's zend_object. scope_destroy (the
      * dtor_obj handler) runs during request shutdown's dtor phase BEFORE
      * our http_server_free (the free_obj handler) runs — and it nulls

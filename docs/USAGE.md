@@ -160,6 +160,24 @@ A scope made by `new Scope()` belongs to no request. An exception that nobody
 catches in it ends the process, as in any script, so give it an exception
 handler or use `Scope::inherit()`.
 
+### A fatal error
+
+A fatal error (`memory_limit`, `max_execution_time`, a compile error,
+`E_USER_ERROR`) is reported as in any script and ends the code it came in, not
+the server:
+
+- in a handler, or in a `Fiber` that a handler runs, the request is answered 500;
+- in another coroutine of a request it is an `Error` with the text, the file and
+  the line of the fatal error: `await()` throws it, and without one it is an
+  exception nobody catches;
+- in a scope made by `new Scope()` it ends the process.
+
+The other requests go on, also those that waited for something the failed one was
+doing, and the exit status of the script stays. No `finally` block runs in the
+code that such an error ends. `memory_limit`, the time limit and `E_USER_ERROR`
+release what the request holds. A compile error does not: the memory stays taken
+until the worker ends, and only a connection of a PDO pool goes back.
+
 ---
 
 ## 3.5. The response body
