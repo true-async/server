@@ -27,7 +27,8 @@
  * connection of the worker with it. A fallible one returns NULL instead, but
  * still queues the delayed error in EG(delayed_oom), which the engine raises
  * as a fatal UnwindExit in whichever coroutine runs PHP code next, and which
- * php-async answers by shutting the scheduler down.
+ * php-async answers by shutting the scheduler down, unless the coroutine is one
+ * of a request (ZEND_ASYNC_SCOPE_F_FAILS_ALONE).
  *
  * The scope drops that error when an allocation inside it queued it: the
  * refused allocation did not happen, so no code is owed the fatal. A small
@@ -75,18 +76,16 @@ static zend_always_inline bool http_oom_take_handler_fatal(void)
         return false;
     }
 
+    /* The script ends by a memory-limit error of its own, which unwinds the handler with a bailout. */
+    if (ZEND_ASYNC_CURRENT_COROUTINE != NULL && ZEND_COROUTINE_IS_BAILOUT(ZEND_ASYNC_CURRENT_COROUTINE)) {
+        return false;
+    }
+
     if (EG(exception) != NULL && zend_is_unwind_exit(EG(exception))) {
         zend_clear_exception();
     }
 
-    const bool reported = EG(delayed_oom).state != ZEND_OOM_STATE_PENDING;
-
     http_oom_drop();
-
-    if (reported) {
-        http_fatal_error_survived();
-    }
-
     gc_protect(false);
     CG(unclean_shutdown) = http_bailout_caught;
     return true;

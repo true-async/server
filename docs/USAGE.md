@@ -157,8 +157,35 @@ begun, breaks it off. With `setRequestScope(false)` nothing is cancelled and the
 handler goes on.
 
 A scope made by `new Scope()` belongs to no request. An exception that nobody
-catches in it ends the process, as in any script, so give it an exception
-handler or use `Scope::inherit()`.
+catches in it ends the process, as in any script, or with `setWorkers()` the
+worker thread, while the other workers go on. Give it an exception handler or use
+`Scope::inherit()`.
+
+### A fatal error
+
+A fatal error (`memory_limit`, `max_execution_time`, a compile error,
+`E_USER_ERROR`) is reported as in any script and ends the code it came in, not
+the server:
+
+- in a handler, or in a `Fiber` that a handler runs, the request is answered 500;
+- in another coroutine of a request it is an `Error` with the text, the file and
+  the line of the fatal error: `await()` throws it, and without one it is an
+  exception nobody catches;
+- in a scope made by `new Scope()` it ends the process, or the worker thread.
+
+The other requests go on, also those that waited for something the failed one was
+doing, and the exit status of the script stays. No `finally` block runs in the
+code that such an error ends. `memory_limit`, the time limit and `E_USER_ERROR`
+release what the request holds. A compile error does not: the memory stays taken
+until the worker ends, and only a connection of a PDO pool goes back.
+
+`set_time_limit()` in a handler limits that request, waiting included. A thread
+has one timer, so the last call counts, and the limit ends with its request.
+
+PHP ends the process with exit code 137 when a thread takes more memory than its
+hard limit, by default twice `memory_limit`. `start()` sets the hard limit to 1 GB
+above `memory_limit`, so that a large allocation fails its request instead. The
+INI setting `memory_hard_limit_percent` overrides that.
 
 ---
 

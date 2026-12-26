@@ -1,15 +1,16 @@
 --TEST--
-HttpServer pool: a fatal error in a worker coroutine while the worker drains on stop() ends that worker with one fatal
+HttpServer pool: a fatal error in a worker coroutine of no request while the worker drains on stop() ends that worker with one fatal
 --EXTENSIONS--
 true_async_server
 true_async
 --FILE--
 <?php
 /* #439 items 1 and 2 without memory exhaustion: a fatal error in a coroutine
- * the handler spawned, outside the request firewall, while the worker drains
+ * that belongs to no request, in a scope of its own, while the worker drains
  * its scope on stop(). The bailout leaves the worker's start() parked in the
  * drain's wait; the teardown after it must neither call PHP nor suspend, and
  * the grace timer that wait armed must not outlive the worker's loop. */
+use Async\Scope;
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
 use function Async\delay;
@@ -27,7 +28,8 @@ $config = (new HttpServerConfig())
 $server = new HttpServer($config);
 $server->addHttpHandler(function ($req, $res) {
     if ($req->getPath() === '/slow') {
-        spawn(function () {
+        $scope = new Scope();
+        $scope->spawn(function () {
             delay(800);
             eval('function tas_dup() {}');
             eval('function tas_dup() {}');

@@ -4351,6 +4351,34 @@ static bool http_server_codel_env_target(bool *set, uint64_t *ms)
     return valid;
 }
 
+/* An allocation past memory_limit still succeeds, and its request then fails alone. One that takes the
+ * thread past the hard limit, twice memory_limit by default, ends the process with _exit(137), every
+ * connection with it, and "$a$b" of two long strings is enough. A server leaves what the engine leaves to
+ * a memory_limit above 1 GB: 1 GB. memory_hard_limit_percent set by the user is kept. */
+#define HTTP_SERVER_HARD_LIMIT_DISTANCE ((zend_long) 1024 * 1024 * 1024)
+
+static void http_server_raise_hard_memory_limit(void)
+{
+    const zend_long limit = PG(memory_limit);
+
+    if (limit <= 0 || limit >= HTTP_SERVER_HARD_LIMIT_DISTANCE) {
+        return;
+    }
+
+    zend_string *const name = ZSTR_INIT_LITERAL("memory_hard_limit_percent", 0);
+    const zend_string *const set = zend_ini_str_ex(ZSTR_VAL(name), ZSTR_LEN(name), false, NULL);
+
+    if (set == NULL || ZSTR_LEN(set) == 0 || zend_string_equals_literal(set, "-1")) {
+        zend_string *const percent = zend_long_to_str(100 + HTTP_SERVER_HARD_LIMIT_DISTANCE / (limit / 100 + 1));
+
+        /* Refused while the thread is past memory_limit: the default stays then. */
+        zend_alter_ini_entry(name, percent, PHP_INI_USER, PHP_INI_STAGE_RUNTIME);
+        zend_string_release(percent);
+    }
+
+    zend_string_release(name);
+}
+
 /* One run of the server, from binding the listeners to the drain after stop(). */
 static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
 {
@@ -4673,6 +4701,11 @@ static void http_server_start_run(INTERNAL_FUNCTION_PARAMETERS)
      * (issue #74). Child request scopes inherit this non-safe mode. */
     ZEND_ASYNC_SCOPE_CLR_DISPOSE_SAFELY(server->server_scope);
     ZEND_ASYNC_SCOPE_SET_OWNER_PINNED(server->server_scope);
+
+    /* A fatal error of a request ends the coroutine it happens in: the handler, one the handler has started,
+     * a finally() handler or an output callback that runs after it. The others and the server go on. */
+    ZEND_ASYNC_SCOPE_SET_FAILS_ALONE(server->server_scope);
+    http_server_raise_hard_memory_limit();
 
     /* Keep our own pointer to the scope's zend_object. scope_destroy (the
      * dtor_obj handler) runs during request shutdown's dtor phase BEFORE

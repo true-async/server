@@ -117,14 +117,12 @@ typedef struct http_log_sink {
     void                    (*formatter_ud_free)(void *ud);
 
     /* Async file-writer transport: one write in flight, later emits
-     * coalesce into pending (writer_cb). Owns its own drop counter and
-     * stderr-fallback rate-limit so a drop is attributed to this sink. */
+     * coalesce into pending (writer_cb), which also has the drop counter and the
+     * stderr-fallback rate-limit, so a drop is attributed to this sink. */
     bool                      stream_set;
     zval                      stream_zv;
     zend_async_io_t          *async_io;
     http_log_writer_cb_t     *writer_cb;
-    uint64_t                  dropped_total;
-    uint64_t                  last_fallback_sec;
 } http_log_sink_t;
 
 #define HTTP_LOG_MAX_SINKS 8

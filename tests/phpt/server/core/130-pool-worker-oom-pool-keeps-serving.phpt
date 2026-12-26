@@ -1,5 +1,5 @@
 --TEST--
-HttpServer pool: memory exhausted in one worker leaves the pool serving, and reload() rotates it
+HttpServer pool: memory exhausted in one worker, in a coroutine of no request, leaves the pool serving, and reload() rotates it
 --EXTENSIONS--
 true_async_server
 true_async
@@ -7,13 +7,14 @@ true_async
 memory_limit=32M
 --FILE--
 <?php
-/* #439: a coroutine a handler spawned passes memory_limit while the worker
- * serves. The engine keeps that error state until the thread ends, so the
+/* #439: a coroutine that belongs to no request, in a scope of its own, passes
+ * memory_limit while the worker serves. The engine keeps that error state until the thread ends, so the
  * thread pool worker that ran the server must not take another task (its
  * scheduler is shutting down) and must not close the pool either: the other
  * worker goes on serving and the next reload() rotates the pool. The wait
  * after reload() is there because a request sent during the rotation can be
  * refused without any fatal at all. */
+use Async\Scope;
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
 use function Async\delay;
@@ -31,7 +32,8 @@ $config = (new HttpServerConfig())
 $server = new HttpServer($config);
 $server->addHttpHandler(function ($req, $res) {
     if ($req->getPath() === '/slow') {
-        spawn(function () {
+        static $scope = new Scope();
+        $scope->spawn(function () {
             delay(800);
             $a = [];
             for (;;) {

@@ -30,7 +30,9 @@ function run_cases(array $cases): void
         $output = stream_get_contents($pipes[1]);
         $status = proc_close($process);
         rewind($errors);
-        $reported = str_contains(stream_get_contents($errors), 'zend_bailout in') ? ', survived' : '';
+        $log = stream_get_contents($errors);
+        $reported = (str_contains($log, 'zend_bailout in') ? ', survived' : '')
+            . (str_contains($log, 'worker ended by a fatal error') ? ', a worker has ended' : '');
         echo "$name: $output; exit status $status$reported\n";
     }
 }

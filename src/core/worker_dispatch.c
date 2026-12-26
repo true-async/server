@@ -327,19 +327,19 @@ static void worker_dispatch_handler(void)
 
     volatile bool bailout = false;
     http_bailout_state_t bailout_state;
-    http_fatal_error_forget();
     http_bailout_state_save(&bailout_state);
 
     zend_try {
         zend_call_function(&fci, &fcall->fci_cache);
     } zend_catch {
-        http_bailout_state_restore(&bailout_state);
+        http_bailout_end_handler(&bailout_state);
         bailout = true;
     } zend_end_try();
 
     /* A handler past memory_limit is unwound with an exit, not a bailout
-     * (core/oom_guard.h); it fails this request alone, as a bailout does. */
-    if (!bailout && UNEXPECTED(http_oom_take_handler_fatal())) {
+     * (core/oom_guard.h); it fails this request alone, as a bailout does. The
+     * unwinding may end in a bailout as well, by the time limit for one. */
+    if (UNEXPECTED(http_oom_take_handler_fatal())) {
         bailout = true;
     }
 

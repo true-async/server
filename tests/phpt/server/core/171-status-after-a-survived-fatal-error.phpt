@@ -37,6 +37,21 @@ run_cases([
         serve('pass_memory_limit', 'fail_and_go_on');
         serve('pass_memory_limit', 'fail_and_go_on');
     },
+    /* The time limit passes while usort() goes on after the first error. */
+    'memory_limit and the time limit in one handler' => static function (): void {
+        ini_set('memory_limit', '256M');
+        serve(static function (): void {
+            $numbers = range(1, 1000000);
+            $begin = hrtime(true);
+            set_time_limit(1);
+            usort($numbers, static function (int $a, int $b) use ($begin): int {
+                while (hrtime(true) - $begin < 970_000_000);
+                str_repeat('x', 300 * 1024 * 1024);
+
+                return $a <=> $b;
+            });
+        }, 'fail_and_go_on');
+    },
 ]);
 ?>
 --EXPECT--
@@ -47,3 +62,4 @@ without request scopes: 500 200, start() has returned, the script has ended; exi
 three of both kinds: 500 500 500 start() has returned, the script has ended; exit status 0, survived
 event stream: 200 200, start() has returned, the script has ended; exit status 0, survived
 two servers: 500 200, start() has returned, 500 200, start() has returned, the script has ended; exit status 0, survived
+memory_limit and the time limit in one handler: 500 200, start() has returned, the script has ended; exit status 0, survived

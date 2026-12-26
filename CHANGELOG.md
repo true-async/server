@@ -10,9 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **An HTTP/3 client that lost the server's CONNECTION_CLOSE waited out its own timeout**: the server did not send `stateless_reset_token`, so a client still on its first connection ID ignored the stateless reset. Evidence: `h3/113`.
+- **One request could end the whole server** by a fatal error in a `Fiber`, in a coroutine that the handler had started with `spawn()`, a `TaskGroup` or `iterate()`, in an output callback, or in a destructor run by the garbage collector; so could `memory_limit` with the time limit after it. The error ends that request alone now, and other coroutines get it as an `Error`. A coroutine in `new Scope()` still ends the process, or its worker thread. Evidence: `core/182`-`184`, `core/188`, `core/189`, `core/194`.
+- **After such an error the next requests ran in a PHP prepared for its end**: no destructors for objects alive at that moment, no garbage collection, no `finally` in dropped generators, and requests that waited for a file, a lazy object or a stream of the failed one waited for ever. Evidence: `core/185`, `core/186`.
+- **`set_time_limit()` in a handler ended another request, or the server.** It limits its own request. Evidence: `core/190`.
+- **A PDO pool lost the connection of a request that a fatal error had ended with a statement open.** Evidence: `core/191`.
+- **The time limit and `E_USER_ERROR` kept the memory of the request.** Evidence: `core/192`.
+- **A large allocation, such as `"$a$b"` beyond twice `memory_limit`, ended the process with 137.** The hard limit is 1 GB above `memory_limit` now, unless `memory_hard_limit_percent` sets it. Evidence: `core/187`.
+- **The log thread read freed memory after a fatal error of the script around a worker pool.** Evidence: `core/193`.
 
 ### Changed
 
+- **Needs php-src with TrueAsync ABI 0.32.**
 - **CI and the Windows build use ngtcp2 1.27.0**, and 1.26 or newer is recommended: older versions can stall a connection for good after lost PATH_RESPONSE packets.
 
 ## [1.1.5] - 2026-12-26

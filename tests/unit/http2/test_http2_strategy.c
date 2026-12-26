@@ -83,10 +83,8 @@ void http_handler_log_uncaught(const char *where, zend_object *e) {
 /* Defined in http_connection.c. */
 #ifdef PHP_WIN32
 __declspec(thread) bool http_bailout_caught = false;
-__declspec(thread) http_fatal_error_t http_fatal_error = {0};
 #else
 __thread bool http_bailout_caught = false;
-__thread http_fatal_error_t http_fatal_error = {0};
 #endif
 void http_response_set_protocol_version(zend_object *o, const char *v) {
     (void)o; (void)v;
