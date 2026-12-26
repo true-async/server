@@ -82,7 +82,11 @@ http_log_state_t  http_log_state_default = {
  * flush timer — is touched on the log thread alone. */
 struct http_log_writer_cb {
     zend_async_event_callback_t  base;
-    http_log_sink_t             *sink;
+    /* Not the sink itself: that belongs to the server, and a server that stops without waiting for
+     * the drain may be freed while the log thread is still at it. */
+    zend_async_io_t             *io;
+    uint64_t                     dropped_total;
+    uint64_t                     last_fallback_sec;
     zend_async_io_req_t         *active_req;
     char                        *active_buf;
     /* Record framing: applied by the producer as it appends, and decides the
@@ -1417,18 +1421,18 @@ static const http_log_sink_type_t sink_type_syslog = { "syslog", sink_validate_s
 
 /* Rate-limited (~1/sec per sink) stderr notice when a sink's transport
  * fails. Never re-enters the logger. */
-static void emit_fallback_stderr(http_log_sink_t *sink, const char *reason)
+static void emit_fallback_stderr(http_log_writer_cb_t *cb, const char *reason)
 {
     uint64_t now_sec = now_realtime_ns() / 1000000000ULL;
 
-    if (sink == NULL || now_sec == sink->last_fallback_sec) {
+    if (now_sec == cb->last_fallback_sec) {
         return;
     }
 
-    sink->last_fallback_sec = now_sec;
+    cb->last_fallback_sec = now_sec;
     fprintf(stderr, "http_server log sink failed: %s, dropped=%llu\n",
             reason != NULL ? reason : "(unknown)",
-            (unsigned long long)sink->dropped_total);
+            (unsigned long long)cb->dropped_total);
 }
 
 /* ------------------------------------------------------------------------
@@ -1616,16 +1620,13 @@ static void log_prod_append(http_log_writer_cb_t *cb, log_prod_t *r,
 
     if (need > HTTP_LOG_RING_CAP - used) {
         r->dropped++;
-
-        if (cb->sink != NULL) {
-            cb->sink->dropped_total++;
-        }
+        cb->dropped_total++;
 
         if (tls_drop_counter != NULL) {
             (*tls_drop_counter)++;   /* our own slice: no other thread writes it */
         }
 
-        emit_fallback_stderr(cb->sink, "ring overflow");
+        emit_fallback_stderr(cb, "ring overflow");
         return;
     }
 
@@ -1709,11 +1710,8 @@ static void writer_complete_cb(
 
 
     if (UNEXPECTED(req->exception != NULL)) {
-        if (cb->sink != NULL) {
-            cb->sink->dropped_total++;
-        }
-
-        emit_fallback_stderr(cb->sink, "write completion exception");
+        cb->dropped_total++;
+        emit_fallback_stderr(cb, "write completion exception");
         OBJ_RELEASE(req->exception);
         req->exception = NULL;
     }
@@ -1751,7 +1749,7 @@ static void writer_kick_next(http_log_writer_cb_t *cb)
         return;   /* a write is in flight; its completion re-kicks */
     }
 
-    if (cb->sink == NULL || cb->sink->async_io == NULL) {
+    if (cb->io == NULL) {
         if (closing) {
             writer_teardown(cb);
         }
@@ -1825,13 +1823,13 @@ static void writer_kick_next(http_log_writer_cb_t *cb)
     }
 
     cb->active_buf = out;
-    cb->active_req = ZEND_ASYNC_IO_WRITE(cb->sink->async_io, out, chunk);
+    cb->active_req = ZEND_ASYNC_IO_WRITE(cb->io, out, chunk);
 
     if (UNEXPECTED(cb->active_req == NULL)) {
         efree(out);
         cb->active_buf = NULL;
-        cb->sink->dropped_total++;
-        emit_fallback_stderr(cb->sink, "async write submit failed");
+        cb->dropped_total++;
+        emit_fallback_stderr(cb, "async write submit failed");
     }
 }
 
@@ -1852,11 +1850,9 @@ static void writer_teardown(http_log_writer_cb_t *cb)
 {
     writer_flush_timer_destroy(cb);
 
-    http_log_sink_t *const sink = cb->sink;
+    zend_async_io_t *const io = cb->io;
 
-    if (sink != NULL && sink->async_io != NULL) {
-        zend_async_io_t *const io = sink->async_io;
-
+    if (io != NULL) {
         if (io->event.del_callback != NULL) {
             io->event.del_callback(&io->event, &cb->base);
         }
@@ -1879,7 +1875,7 @@ static void writer_teardown(http_log_writer_cb_t *cb)
             io->event.dispose(&io->event);
         }
 
-        sink->async_io = NULL;
+        cb->io = NULL;
     }
 
     tsrm_mutex_lock(g_log_lock);
@@ -1895,10 +1891,6 @@ static void writer_teardown(http_log_writer_cb_t *cb)
     }
 
     zend_async_event_t *const stop_event = cb->stop_event;
-
-    if (sink != NULL) {
-        sink->writer_cb = NULL;
-    }
 
     efree(cb);   /* allocated on this thread */
 
@@ -2042,8 +2034,10 @@ static void log_sink_open_op(void *arg)
     }
 
     cb->base.dispose = writer_callback_dispose;
-    cb->sink         = a->sink;
+    cb->io           = io;
     cb->mode         = a->mode;
+    cb->dropped_total     = 0;
+    cb->last_fallback_sec = 0;
     cb->producers    = NULL;
     cb->active_req     = NULL;
     cb->active_buf     = NULL;
