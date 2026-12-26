@@ -50,8 +50,7 @@ run_cases([
         $scope->spawn('fail_to_compile');
         delay(60000);
     }, static fn(int $port) => get($port, '/fail')),
-    /* The time limit passes while usort() goes on after the first error. If it passes before that on a
-     * busy machine, the server survives it, and the status is 0. */
+    /* The time limit passes while usort() goes on after the first error. */
     'memory_limit and the time limit in one handler' => static function (): void {
         ini_set('memory_limit', '256M');
         serve(static function (): void {
@@ -73,4 +72,4 @@ memory_limit outside the server: 500, ; exit status 255, survived
 compile error outside the server: 500, ; exit status 255, survived
 memory_limit in a scope of its own: ; exit status 255%S
 compile error in a scope of its own: ; exit status 255%S
-memory_limit and the time limit in one handler: %r(; exit status 255|500 200, start\(\) has returned, the script has ended; exit status 0)%r%S
+memory_limit and the time limit in one handler: 500 200, start() has returned, the script has ended; exit status 0, survived

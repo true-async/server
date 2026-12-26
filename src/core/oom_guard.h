@@ -75,6 +75,11 @@ static zend_always_inline bool http_oom_take_handler_fatal(void)
         return false;
     }
 
+    /* The script ends by a memory-limit error of its own, which unwinds the handler with a bailout. */
+    if (ZEND_ASYNC_CURRENT_COROUTINE != NULL && ZEND_COROUTINE_IS_BAILOUT(ZEND_ASYNC_CURRENT_COROUTINE)) {
+        return false;
+    }
+
     if (EG(exception) != NULL && zend_is_unwind_exit(EG(exception))) {
         zend_clear_exception();
     }

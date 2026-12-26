@@ -370,8 +370,9 @@ static void ws_handler_coroutine_entry(void)
     zend_end_try();
 
     /* A handler past memory_limit is unwound with an exit, not a bailout
-     * (core/oom_guard.h); it fails this request alone, as a bailout does. */
-    if (!ctx->handler_bailout && UNEXPECTED(http_oom_take_handler_fatal())) {
+     * (core/oom_guard.h); it fails this request alone, as a bailout does. The
+     * unwinding may end in a bailout as well, by the time limit for one. */
+    if (UNEXPECTED(http_oom_take_handler_fatal())) {
         ctx->handler_bailout = 1;
     }
 
