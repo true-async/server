@@ -5,7 +5,7 @@ true_async_server
 true_async
 --FILE--
 <?php
-/* The limit is one timer of the thread. */
+/* The limit is one timer of the thread. The request wakes up well after it: macOS may deliver the signal late. */
 
 require __DIR__ . '/_exit_status.inc';
 
@@ -27,7 +27,7 @@ function serve_with_a_limit(callable $then, callable $client): void
     serve(static function ($request) use ($then, &$is_set): void {
         if ($request->getQueryParam('other')) {
             /* It lets the others run, and is what runs most of the time. */
-            for ($i = 0; $i < 60; $i++) {
+            for ($i = 0; $i < 130; $i++) {
                 compute(0.02);
                 delay(1);
             }
@@ -57,21 +57,21 @@ $loop = static function (): void {
 
 run_cases([
     'another request runs' => static fn() => serve_with_a_limit(
-        static fn() => delay(1100),
+        static fn() => delay(2500),
         static function (int $port, $limited): void {
             echo 'the other one ', get($port, '/fail?other=1'), ', this one ', await($limited);
         },
     ),
     'a coroutine of the script runs' => static function () use ($print): void {
         $script = spawn(static function (): void {
-            for ($i = 0; $i < 60; $i++) {
+            for ($i = 0; $i < 130; $i++) {
                 compute(0.02);
                 delay(1);
             }
 
             echo 'the script goes on, ';
         });
-        serve_with_a_limit(static fn() => delay(1100), static function (int $port, $limited) use ($print, $script): void {
+        serve_with_a_limit(static fn() => delay(2500), static function (int $port, $limited) use ($print, $script): void {
             await($script);
             $print($port, $limited);
         });
