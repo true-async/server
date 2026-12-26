@@ -96,12 +96,12 @@ function per_worker(HttpServer $server, array $before, int $total): array
     return [$now, $delta];
 }
 
-/* Each worker that served the path admitted exactly one request: its own
- * bucket. A bucket shared by the workers admits one in all, so the second
+/* All eight requests are counted, and each worker that served the path admitted
+ * exactly one of them: its own bucket. A bucket shared by the workers admits one in all, so the second
  * worker to take traffic admits none. */
 function each_worker_admits_one(string $label, array $delta): void
 {
-    $ok = true;
+    $ok = array_sum(array_column($delta, 0)) === 8;
 
     foreach ($delta as [$served, $limited]) {
         if ($served === 0) {
