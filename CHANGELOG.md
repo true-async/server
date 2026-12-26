@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`start()` threw instead of answering `false` when a bootloader failed quickly**: it depended on whether the pool had closed before it got its tasks. Needs the same fix in php-async. Evidence: `core/195`.
 - **A server handed to threads of the caller's own `ThreadPool`, or sent through a `ThreadChannel`, was never freed**: 74 KB for each task that captured it, and a `Future` whose `FutureState` a handler held was not told that nobody would complete it. Evidence: `core/202`; `core/006`, `core/007` and `core/077` under LeakSanitizer.
 - **Every `start()` of a server with several workers left its threads behind until the process ended**, two threads, 20 descriptors and 1.9 MB with two workers, also when `start()` had failed. Evidence: `core/203`, `core/141` under LeakSanitizer.
+- **An HTTP/3 handler that went on after its client had closed the stream and the connection used freed memory**, for example one that waits after `abort()`. Evidence: `h3/095` and `h3/103` under AddressSanitizer.
 
 ### Changed
 
