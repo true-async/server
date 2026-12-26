@@ -62,6 +62,13 @@ function fail_to_compile(): void
     eval('class Twice {}');
 }
 
+/* The errors above unwind the calls of the request. Any other fatal error, this one of an internal function, is a
+ * bailout: it jumps out of them, and what they hold is not released. */
+function fail_with_a_bailout(): void
+{
+    var_dump(new class { public function __debugInfo() { return 1; } });
+}
+
 /* The status code of the answer over HTTP/1. */
 function get(int $port, string $path): string
 {

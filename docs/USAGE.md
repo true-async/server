@@ -175,9 +175,10 @@ the server:
 
 The other requests go on, also those that waited for something the failed one was
 doing, and the exit status of the script stays. No `finally` block runs in the
-code that such an error ends. `memory_limit`, the time limit and `E_USER_ERROR`
-release what the request holds. A compile error does not: the memory stays taken
-until the worker ends, and only a connection of a PDO pool goes back.
+code that such an error ends. These four errors release what the request holds; of
+a compile error a few KB of the unfinished code remain. Any other fatal error, of
+an extension for example, does not: the memory stays taken until the worker ends,
+and only a connection of a PDO pool goes back.
 
 `set_time_limit()` in a handler limits that request, waiting included. A thread
 has one timer, so the last call counts, and the limit ends with its request.

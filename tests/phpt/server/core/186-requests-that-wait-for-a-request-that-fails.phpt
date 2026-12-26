@@ -37,12 +37,13 @@ function work(): void
 {
     if (!$GLOBALS['is_second_there']) {
         until(static fn() => $GLOBALS['is_second_there']);
-        fail_to_compile();
+        $GLOBALS['fail']();
     }
 }
 
 function serve_two_requests(callable $use): void
 {
+    $GLOBALS['fail'] ??= 'fail_to_compile';
     $GLOBALS['is_second_there'] = false;
     $is_first_there = false;
     serve(static function ($request) use ($use, &$is_first_there): void {
@@ -58,7 +59,7 @@ function serve_two_requests(callable $use): void
     });
 }
 
-run_cases([
+$cases = [
     'lazy object' => static function (): void {
         $object = (new ReflectionClass(Lazy::class))->newLazyGhost(static function (Lazy $object): void {
             work();
@@ -91,7 +92,17 @@ run_cases([
         stream_filter_append($stream, 'works', STREAM_FILTER_WRITE);
         serve_two_requests(static fn() => fwrite($stream, 'text'));
     },
-]);
+];
+
+/* What waits is woken in another way after a bailout: no call of the first request returns. */
+foreach ($cases as $name => $case) {
+    $cases["$name, bailout"] = static function () use ($case): void {
+        $GLOBALS['fail'] = 'fail_with_a_bailout';
+        $case();
+    };
+}
+
+run_cases($cases);
 ?>
 --EXPECT--
 lazy object: initialized 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
@@ -99,3 +110,8 @@ require_once: included 200, the first one 500, start() has returned, the script 
 autoloader: declared 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
 unserialize_callback_func: Missing 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
 write to a stream: 4 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
+lazy object, bailout: initialized 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
+require_once, bailout: included 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
+autoloader, bailout: declared 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
+unserialize_callback_func, bailout: Missing 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
+write to a stream, bailout: 4 200, the first one 500, start() has returned, the script has ended; exit status 0, survived
