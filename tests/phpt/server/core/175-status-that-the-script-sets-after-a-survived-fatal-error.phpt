@@ -7,7 +7,7 @@ true_async
 memory_limit=32M
 --FILE--
 <?php
-/* The status set before the error is given back, whoever set it and however late; one set after it
+/* The status set before the error stays, whoever set it and however late; one set after it
  * counts as in any script. */
 
 require __DIR__ . '/_exit_status.inc';

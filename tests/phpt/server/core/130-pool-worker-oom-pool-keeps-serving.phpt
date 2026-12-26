@@ -1,5 +1,5 @@
 --TEST--
-HttpServer pool: memory exhausted in one worker leaves the pool serving, and reload() rotates it
+HttpServer pool: memory exhausted in one worker, in a coroutine of no request, leaves the pool serving, and reload() rotates it
 --EXTENSIONS--
 true_async_server
 true_async

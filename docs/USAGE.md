@@ -157,8 +157,9 @@ begun, breaks it off. With `setRequestScope(false)` nothing is cancelled and the
 handler goes on.
 
 A scope made by `new Scope()` belongs to no request. An exception that nobody
-catches in it ends the process, as in any script, so give it an exception
-handler or use `Scope::inherit()`.
+catches in it ends the process, as in any script, or with `setWorkers()` the
+worker thread, while the other workers go on. Give it an exception handler or use
+`Scope::inherit()`.
 
 ### A fatal error
 
@@ -170,7 +171,7 @@ the server:
 - in another coroutine of a request it is an `Error` with the text, the file and
   the line of the fatal error: `await()` throws it, and without one it is an
   exception nobody catches;
-- in a scope made by `new Scope()` it ends the process.
+- in a scope made by `new Scope()` it ends the process, or the worker thread.
 
 The other requests go on, also those that waited for something the failed one was
 doing, and the exit status of the script stays. No `finally` block runs in the

@@ -10,8 +10,8 @@ session.use_cookies=0
 session.cache_limiter=
 --FILE--
 <?php
-/* session_destroy() swallows a fatal error in close() of the session handler, and the code goes on with
- * the status set to 255. The next fatal error found that status, not the one of the script. */
+/* session_destroy() swallows a fatal error in close() of the session handler, and the code goes on.
+ * Neither that error nor the next one of the request sets the status of the script. */
 
 require __DIR__ . '/_exit_status.inc';
 
@@ -53,7 +53,6 @@ run_cases([
             fail_and_go_on($port);
         },
     ),
-    /* The coroutine of the fifth request gets the memory of the first one. */
     'the first one in another request' => static fn() => serve(static function ($request): void {
         $request->getQueryParam('swallow') ? swallow_a_fatal_error() : pass_memory_limit();
     }, static function (int $port): void {

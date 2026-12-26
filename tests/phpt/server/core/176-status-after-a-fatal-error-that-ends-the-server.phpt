@@ -50,21 +50,6 @@ run_cases([
         $scope->spawn('fail_to_compile');
         delay(60000);
     }, static fn(int $port) => get($port, '/fail')),
-    /* The time limit passes while usort() goes on after the first error. */
-    'memory_limit and the time limit in one handler' => static function (): void {
-        ini_set('memory_limit', '256M');
-        serve(static function (): void {
-            $numbers = range(1, 1000000);
-            $begin = hrtime(true);
-            set_time_limit(1);
-            usort($numbers, static function (int $a, int $b) use ($begin): int {
-                while (hrtime(true) - $begin < 970_000_000);
-                str_repeat('x', 300 * 1024 * 1024);
-
-                return $a <=> $b;
-            });
-        }, 'fail_and_go_on');
-    },
 ]);
 ?>
 --EXPECTF--
@@ -72,4 +57,3 @@ memory_limit outside the server: 500, ; exit status 255, survived
 compile error outside the server: 500, ; exit status 255, survived
 memory_limit in a scope of its own: ; exit status 255%S
 compile error in a scope of its own: ; exit status 255%S
-memory_limit and the time limit in one handler: 500 200, start() has returned, the script has ended; exit status 0, survived

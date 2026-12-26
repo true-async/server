@@ -45,7 +45,7 @@ typedef struct {
 
 /* Set once a firewall has caught a bailout on this thread. The frames it
  * skipped are never unwound, so CG(unclean_shutdown), which _zend_bailout()
- * raises, stays up from then on. */
+ * raises, stays up, unless zend_bailout_survived() has taken it back. */
 #ifdef PHP_WIN32
 extern __declspec(thread) bool http_bailout_caught;
 #else

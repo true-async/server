@@ -27,7 +27,8 @@
  * connection of the worker with it. A fallible one returns NULL instead, but
  * still queues the delayed error in EG(delayed_oom), which the engine raises
  * as a fatal UnwindExit in whichever coroutine runs PHP code next, and which
- * php-async answers by shutting the scheduler down.
+ * php-async answers by shutting the scheduler down, unless the coroutine is one
+ * of a request (ZEND_ASYNC_SCOPE_F_FAILS_ALONE).
  *
  * The scope drops that error when an allocation inside it queued it: the
  * refused allocation did not happen, so no code is owed the fatal. A small

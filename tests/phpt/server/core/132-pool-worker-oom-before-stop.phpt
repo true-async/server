@@ -1,5 +1,5 @@
 --TEST--
-HttpServer pool: memory exhausted in a worker coroutine while the worker waits for stop() ends that worker with one fatal
+HttpServer pool: memory exhausted in a worker coroutine of no request while the worker waits for stop() ends that worker with one fatal
 --EXTENSIONS--
 true_async_server
 true_async
