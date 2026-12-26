@@ -621,9 +621,9 @@ struct http_server_object {
      * pool_worker_ctx_t entries; each holds an independent persistent
      * shell of the parent HttpServer zval (one transfer per worker —
      * snapshot deep-copy is not safe under concurrent LOAD). Lifetime
-     * is the parent server's: alloced in start_pool, freed in
-     * http_server_free; reload() replaces it with a fresh array per
-     * rotation. NULL outside pool mode. */
+     * is one run: alloced in start_pool and freed at its end, or in the
+     * teardown after a bailout; reload() replaces it with a fresh array
+     * per rotation. NULL outside pool mode. */
     void                    *pool_worker_ctx;
     int                      pool_worker_ctx_count;
 
@@ -2489,8 +2489,7 @@ static void http_server_accept_callback(
  * pool->submit_internal API. One persistent shell per worker (the
  * snapshot deep-copy machinery is not concurrency-safe, so workers
  * cannot share). All shells live in a single pemalloc'd array on the
- * parent server; lifetime equals the parent's — http_server_free
- * releases the array. */
+ * parent server, for one run or until reload() replaces it. */
 
 typedef struct {
     zval                server_transit;   /* per-worker persistent shell */
@@ -2572,6 +2571,24 @@ static void pool_retired_release_all(http_server_object *server)
         pefree(cohort, 1);
         cohort = next;
     }
+}
+
+/* Frees the shells of the last cohort. Its workers have loaded them or never will. */
+static void pool_worker_ctx_release(http_server_object *server)
+{
+    pool_worker_ctx_t *const ctxs = server->pool_worker_ctx;
+
+    if (ctxs == NULL) {
+        return;
+    }
+
+    for (int i = 0; i < server->pool_worker_ctx_count; i++) {
+        ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&ctxs[i].server_transit);
+    }
+
+    pefree(ctxs, 1);
+    server->pool_worker_ctx = NULL;
+    server->pool_worker_ctx_count = 0;
 }
 
 typedef struct {
@@ -2667,6 +2684,18 @@ static bool http_server_pool_prepare_drain(pool_await_state_t *st, zval *this_zv
     return EG(exception) == NULL;
 }
 
+/* Set when a fatal error has ended the worker of this thread. */
+#ifdef PHP_WIN32
+static __declspec(thread) bool pool_worker_ended = false;
+#else
+static __thread bool pool_worker_ended = false;
+#endif
+
+bool http_server_pool_worker_ended(void)
+{
+    return pool_worker_ended;
+}
+
 /* Code of the exception pool_worker_handler rejects its task with when a fatal
  * error ended the worker's run, so the parent tells it from a worker that never
  * started. */
@@ -2746,6 +2775,7 @@ static void pool_worker_handler(zend_async_event_t *event, void *vctx)
      * nearly everything already. */
     if (Z_TYPE_P(server_zv) == IS_OBJECT) {
         Z_HTTP_SERVER_P(server_zv)->after_bailout = bailout;
+        pool_worker_ended = bailout;
         http_server_teardown(Z_HTTP_SERVER_P(server_zv));
     }
 
@@ -3909,6 +3939,15 @@ static int http_server_pool_serve(http_server_object *server, zval *this_zv,
     return rc;
 }
 
+/* Every worker holds a reference to the pool and waits for the next task until
+ * the pool is closed: without the close the threads of a stopped server stay,
+ * with their reactors, to the end of the process. */
+static void http_server_pool_release(zend_async_thread_pool_t *pool)
+{
+    (pool->close)(pool); /* parenthesised: win32_compat.h defines close(fd) */
+    ZEND_THREAD_POOL_DELREF(pool);
+}
+
 /* *unjoined holds the pool while its threads run and no code below joins them
  * on a bailout; http_server_start_pool() joins them then. */
 static int http_server_start_pool_body(http_server_object *server,
@@ -3956,7 +3995,7 @@ static int http_server_start_pool_body(http_server_object *server,
 
     if (UNEXPECTED(pool == NULL || pool->submit_internal == NULL)) {
         if (pool != NULL) {
-            ZEND_THREAD_POOL_DELREF(pool);
+            http_server_pool_release(pool);
         }
 
         zend_throw_exception(http_server_runtime_exception_ce,
@@ -3967,7 +4006,7 @@ static int http_server_start_pool_body(http_server_object *server,
     /* The prebinds fill the set, so it has to exist first — otherwise they
      * bind nothing and a bad address is only discovered inside a worker. */
     if (UNEXPECTED(http_server_listen_set_ensure(server) == NULL)) {
-        ZEND_THREAD_POOL_DELREF(pool);
+        http_server_pool_release(pool);
         zend_throw_exception(http_server_runtime_exception_ce,
             "Failed to allocate the shared listener set", 0);
         return FAILURE;
@@ -3975,7 +4014,7 @@ static int http_server_start_pool_body(http_server_object *server,
 
 #ifndef PHP_WIN32
     if (http_server_prebind_unix(server) != SUCCESS) {
-        ZEND_THREAD_POOL_DELREF(pool);
+        http_server_pool_release(pool);
         return FAILURE;
     }
 #endif
@@ -3987,7 +4026,7 @@ static int http_server_start_pool_body(http_server_object *server,
 #ifndef PHP_WIN32
         http_server_close_pool_unix_fds(server);
 #endif
-        ZEND_THREAD_POOL_DELREF(pool);
+        http_server_pool_release(pool);
         return FAILURE;
     }
 
@@ -3996,7 +4035,7 @@ static int http_server_start_pool_body(http_server_object *server,
     pool_ctl_t *pool_ctl = pool_ctl_create(workers);
 
     if (UNEXPECTED(pool_ctl == NULL)) {
-        ZEND_THREAD_POOL_DELREF(pool);
+        http_server_pool_release(pool);
 #ifndef PHP_WIN32
         http_server_close_pool_unix_fds(server);
         http_server_close_pool_tcp_fds(server);
@@ -4031,7 +4070,7 @@ static int http_server_start_pool_body(http_server_object *server,
             pefree(ctxs, 1);
             server->pool_ctl = NULL;
             pool_ctl_release(pool_ctl);
-            ZEND_THREAD_POOL_DELREF(pool);
+            http_server_pool_release(pool);
 #ifndef PHP_WIN32
             http_server_close_pool_unix_fds(server);
 #endif
@@ -4161,7 +4200,12 @@ static int http_server_start_pool_body(http_server_object *server,
     const bool shutdown_was_graceful = st->shutdown_was_graceful;
     zval_ptr_dtor(&st->drain_closure);
     efree(st);
-    ZEND_THREAD_POOL_DELREF(pool);
+    http_server_pool_release(pool);
+
+    /* The next start() makes shells of its own. After a bailout the teardown frees them. */
+    if (!bailout) {
+        pool_worker_ctx_release(server);
+    }
 
     /* Every worker task has completed; release the parent control reference. */
     server->pool_ctl = NULL;
@@ -4233,6 +4277,7 @@ static int http_server_start_pool(http_server_object *server,
     if (bailout) {
         if (unjoined != NULL) {
             http_server_pool_join_threads(server, unjoined);
+            http_server_pool_release(unjoined);
         }
 
         server->start_active = false;
@@ -7085,19 +7130,8 @@ static void http_server_teardown(http_server_object *server)
      * server, or if the pool parent already freed the slab). */
     http_server_stats_down(server);
 
-    /* Pool-mode worker ctx array (issue #11). NULL outside pool mode;
-     * non-NULL only for parent servers that ran with workers > 1.
-     * Each entry's persistent zval shell is released here. */
-    if (server->pool_worker_ctx != NULL) {
-        pool_worker_ctx_t *ctxs = server->pool_worker_ctx;
-        for (int i = 0; i < server->pool_worker_ctx_count; i++) {
-            ZEND_ASYNC_THREAD_RELEASE_TRANSFERRED_ZVAL(&ctxs[i].server_transit);
-        }
-
-        pefree(ctxs, 1);
-        server->pool_worker_ctx = NULL;
-        server->pool_worker_ctx_count = 0;
-    }
+    /* Left here only by a run that a bailout ended. */
+    pool_worker_ctx_release(server);
 
     /* start_pool's cleanup empties it while pool_await_state is alive. */
     ZEND_ASSERT(server->pool_retired == NULL);
