@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A large allocation, such as `"$a$b"` beyond twice `memory_limit`, ended the process with 137.** The hard limit is 1 GB above `memory_limit` now, unless `memory_hard_limit_percent` sets it. Evidence: `core/187`.
 - **The log thread read freed memory after a fatal error of the script around a worker pool.** Evidence: `core/193`.
 - **A compile error kept the memory of the request**, so that a file with an error in it filled `memory_limit` after some requests. A few KB of the unfinished code remain. Evidence: `core/196`.
+- **A request that a fatal error had ended kept its place in an `Async\Pool`.** The place of an object is free again; see the changelog of php-async for other resources. Evidence: `core/197`.
 - **`start()` threw instead of answering `false` when a bootloader failed quickly**: it depended on whether the pool had closed before it got its tasks. Needs the same fix in php-async. Evidence: `core/195`.
 
 ### Changed
