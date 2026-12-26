@@ -38,7 +38,7 @@ foreach (BROKEN as $error => $change) {
         $cases["$error$suffix"] = static function () use ($change, $is_opcache): void {
             /* It can only be turned off. */
             $is_opcache || ini_set('opcache.enable', 0);
-            $directory = sys_get_temp_dir() . '/async_server_202_' . getmypid();
+            $directory = sys_get_temp_dir() . '/async_server_204_' . getmypid();
             mkdir($directory);
             write("$directory/square.php", str_replace(...[...$change, GOOD]));
             set_include_path($directory);
