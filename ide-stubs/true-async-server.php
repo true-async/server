@@ -2353,8 +2353,8 @@ final class HttpServer
      *   ]
      *
      * `totals` carries `total_requests`, the per-class `responses_2xx/3xx/4xx/5xx_total`
-     * (each request is classified exactly once, so the four sum to
-     * `total_requests`), the live gauges `conns_active_h1/h2/h3`, and
+     * and `responses_undelivered_total` (each request is classified exactly once, so
+     * the five sum to `total_requests`), the live gauges `conns_active_h1/h2/h3`, and
      * `log_records_dropped_total`.
      *
      * Each counter is combined the way its meaning allows: monotonic totals sum
