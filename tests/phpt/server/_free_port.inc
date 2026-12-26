@@ -50,8 +50,14 @@ function tas_port_claim(int $port): bool
         return false;
     }
 
-    $tcp = @stream_socket_server("tcp://127.0.0.1:$port", $errno, $errstr);
-    $udp = @stream_socket_server("udp://127.0.0.1:$port", $errno, $errstr, STREAM_SERVER_BIND);
+    /* PHP binds with SO_REUSEADDR, which hides that another program holds the
+     * port: over UDP when that one set it too, on Windows always. The server
+     * then fails to bind. For TCP elsewhere it only passes over TIME_WAIT. */
+    $exclusive = stream_context_create(['socket' => ['so_reuseaddr' => false]]);
+    $tcp = @stream_socket_server("tcp://127.0.0.1:$port", $errno, $errstr,
+        STREAM_SERVER_BIND | STREAM_SERVER_LISTEN,
+        PHP_OS_FAMILY === 'Windows' ? $exclusive : null);
+    $udp = @stream_socket_server("udp://127.0.0.1:$port", $errno, $errstr, STREAM_SERVER_BIND, $exclusive);
     $bindable = $tcp !== false && $udp !== false;
 
     if ($tcp !== false) { fclose($tcp); }
