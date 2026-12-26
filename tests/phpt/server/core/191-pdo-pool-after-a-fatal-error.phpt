@@ -40,7 +40,7 @@ function serve_with_a_pool(callable $fail): void
         echo get($port, '/fail?keep=1'), ' ';
 
         try {
-            /* The script has the statement as well. A cut-off request closes it. */
+            /* The script has the statement as well. After a bailout nobody else would free it, so the pool closes it. */
             echo $kept->fetch()['a'], ' ';
         } catch (Error $e) {
             echo $e->getMessage(), ' ';
@@ -63,6 +63,7 @@ run_cases([
     }),
     'E_USER_ERROR' => static fn() => serve_with_a_pool(static fn() => trigger_error('mine', E_USER_ERROR)),
     'compile error' => static fn() => serve_with_a_pool('fail_to_compile'),
+    'bailout' => static fn() => serve_with_a_pool('fail_with_a_bailout'),
 ]);
 ?>
 --EXPECT--
@@ -70,4 +71,5 @@ exception: 500 2 rows 200 500 2 2 rows 200, start() has returned, the script has
 memory_limit: 500 2 rows 200 500 2 2 rows 200, start() has returned, the script has ended; exit status 0, survived
 time limit: 500 2 rows 200 500 2 2 rows 200, start() has returned, the script has ended; exit status 0, survived
 E_USER_ERROR: 500 2 rows 200 500 2 2 rows 200, start() has returned, the script has ended; exit status 0, survived
-compile error: 500 2 rows 200 500 PDOStatement object is uninitialized 2 rows 200, start() has returned, the script has ended; exit status 0, survived
+compile error: 500 2 rows 200 500 2 2 rows 200, start() has returned, the script has ended; exit status 0, survived
+bailout: 500 2 rows 200 500 PDOStatement object is uninitialized 2 rows 200, start() has returned, the script has ended; exit status 0, survived

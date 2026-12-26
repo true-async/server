@@ -77,6 +77,11 @@ run_cases([
         $fail = 'fail_to_compile';
         @$fail();
     }),
+    'bailout' => static fn() => serve_and_check('fail_with_a_bailout'),
+    'bailout under @' => static fn() => serve_and_check(static function (): void {
+        $fail = 'fail_with_a_bailout';
+        @$fail();
+    }),
     'E_USER_ERROR' => static fn() => serve_and_check(static fn() => trigger_error('mine', E_USER_ERROR)),
     'time limit' => static fn() => serve_and_check(static function (): void {
         set_time_limit(1);
@@ -89,6 +94,8 @@ run_cases([
 --EXPECT--
 compile error: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
 compile error under @: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
+bailout: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
+bailout under @: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
 E_USER_ERROR: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
 time limit: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
 memory_limit: 500: finally, FILTER, destructor, E_ALL, 200, start() has returned, the script has ended; exit status 0, survived
