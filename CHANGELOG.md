@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **On Windows a TLS connection to a client that had stopped reading could stay past the write timeout, until the client left.** The send that waits is cancelled now. Evidence: `tls/025`.
 - **An HTTP/3 client that lost the server's CONNECTION_CLOSE waited out its own timeout**: the server did not send `stateless_reset_token`, so a client still on its first connection ID ignored the stateless reset. Evidence: `h3/113`.
 - **One request could end the whole server** by a fatal error in a `Fiber`, in a coroutine that the handler had started with `spawn()`, a `TaskGroup` or `iterate()`, in an output callback, or in a destructor run by the garbage collector; so could `memory_limit` with the time limit after it. The error ends that request alone now, and other coroutines get it as an `Error`. A coroutine in `new Scope()` still ends the process, or its worker thread. Evidence: `core/182`-`184`, `core/188`, `core/189`, `core/194`.
 - **After such an error the next requests ran in a PHP prepared for its end**: no destructors for objects alive at that moment, no garbage collection, no `finally` in dropped generators, and requests that waited for a file, a lazy object or a stream of the failed one waited for ever. Evidence: `core/185`, `core/186`.
