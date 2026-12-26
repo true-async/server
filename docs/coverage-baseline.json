@@ -2,7 +2,7 @@
   "totals": {
     "lines": {
       "total": 28599,
-      "hit": 24882
+      "hit": 24884
     },
     "functions": {
       "total": 2057,
@@ -493,7 +493,7 @@
     "src/http2/http2_strategy.c": {
       "lines": {
         "total": 989,
-        "hit": 861
+        "hit": 857
       },
       "functions": {
         "total": 59,
@@ -553,7 +553,7 @@
     "src/http3/http3_listener.c": {
       "lines": {
         "total": 712,
-        "hit": 563
+        "hit": 564
       },
       "functions": {
         "total": 51,
@@ -793,7 +793,7 @@
     "src/http_server_class.c": {
       "lines": {
         "total": 3005,
-        "hit": 2545
+        "hit": 2552
       },
       "functions": {
         "total": 158,
@@ -963,7 +963,7 @@
     "src/websocket/ws_dispatch.c": {
       "lines": {
         "total": 222,
-        "hit": 199
+        "hit": 197
       },
       "functions": {
         "total": 11,
