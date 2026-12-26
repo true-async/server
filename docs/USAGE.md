@@ -832,6 +832,9 @@ $server->addHttpHandler($handler);
 $server->start();                       // blocks until every worker exits
 ```
 
+When no worker can start, because the closure of `setBootloader()` fails for
+example, `start()` prints the reason to stderr and returns `false`.
+
 ### Shutting the pool down
 
 `$server->stop()` works on the pool parent. It retires every worker over
