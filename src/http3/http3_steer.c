@@ -37,27 +37,33 @@ static uint8_t g_steer_key[16];
 static bool    g_steer_ready  = false;
 static bool    g_steer_active = false;
 
+static STEER_TLS EVP_CIPHER_CTX *steer_cipher = NULL;
+
+void http3_steer_thread_release(void)
+{
+    EVP_CIPHER_CTX_free(steer_cipher);
+    steer_cipher = NULL;
+}
+
 /* One AES-128-ECB block as a PRF: CID nonce in, keystream byte out. The
  * cipher context is thread-local and reused, not new/free'd per call. */
 static bool http3_steer_block(const uint8_t in[16], uint8_t out[16])
 {
-    static STEER_TLS EVP_CIPHER_CTX *ctx = NULL;
+    if (steer_cipher == NULL) {
+        steer_cipher = EVP_CIPHER_CTX_new();
 
-    if (ctx == NULL) {
-        ctx = EVP_CIPHER_CTX_new();
-
-        if (ctx == NULL) {
+        if (steer_cipher == NULL) {
             return false;
         }
     } else {
-        EVP_CIPHER_CTX_reset(ctx);
+        EVP_CIPHER_CTX_reset(steer_cipher);
     }
 
     int outl = 0;
 
-    return EVP_EncryptInit_ex(ctx, EVP_aes_128_ecb(), NULL, g_steer_key, NULL) == 1
-        && EVP_CIPHER_CTX_set_padding(ctx, 0) == 1
-        && EVP_EncryptUpdate(ctx, out, &outl, in, 16) == 1
+    return EVP_EncryptInit_ex(steer_cipher, EVP_aes_128_ecb(), NULL, g_steer_key, NULL) == 1
+        && EVP_CIPHER_CTX_set_padding(steer_cipher, 0) == 1
+        && EVP_EncryptUpdate(steer_cipher, out, &outl, in, 16) == 1
         && outl == 16;
 }
 

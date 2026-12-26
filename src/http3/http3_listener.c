@@ -2031,6 +2031,9 @@ void http3_listener_destroy(http3_listener_t *listener)
         listener->peer_count_map = NULL;
     }
 
+    /* The thread ends without freeing it; a listener that stays makes it anew. */
+    http3_steer_thread_release();
+
     /* 3. Close the IO source. On Linux that is the uv_poll_t wrapping
      *    our raw fd; on other platforms the libuv-wrapped UDP handle. */
 #ifdef __linux__
