@@ -180,6 +180,10 @@ a compile error a few KB of the unfinished code remain. Any other fatal error, o
 an extension for example, does not: the memory stays taken until the worker ends,
 and only a connection of a PDO pool goes back.
 
+A file with a compile error is not included, by `include_once` neither: every
+request that needs it gets the error, until the file is repaired. A class that
+cannot be declared because of a fatal error fails every request that declares it.
+
 `set_time_limit()` in a handler limits that request, waiting included. A thread
 has one timer, so the last call counts, and the limit ends with its request.
 

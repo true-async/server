@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A large allocation, such as `"$a$b"` beyond twice `memory_limit`, ended the process with 137.** The hard limit is 1 GB above `memory_limit` now, unless `memory_hard_limit_percent` sets it. Evidence: `core/187`.
 - **The log thread read freed memory after a fatal error of the script around a worker pool.** Evidence: `core/193`.
 - **A compile error kept the memory of the request**, so that a file with an error in it filled `memory_limit` after some requests. It ends the request as `memory_limit` does now, which shows in three places: `session_destroy()` does not swallow one in `close()` of a session handler, the text of an output callback that has one is sent, and a statement of a PDO pool that the script keeps stays usable. A few KB of the unfinished code remain. Evidence: `core/196`, `core/180`, `core/184`, `core/191`.
+- **Only the first request got the error of a file that `include_once` or an autoloader loads**; the next ones went on without the file, also after it had been repaired. Evidence: `core/199`.
+- **A class with a fatal error, such as a missing method, could crash the server or run half linked in the next request that declared it**, an anonymous one above all. Every request gets the error. Evidence: `core/200`.
+- **After `opcache_compile_file()` of a file with an error in a request the garbage collector, destructors and `finally` blocks of generators were off for all requests.** Evidence: `core/198`.
 - **A request that a fatal error had ended kept its place in an `Async\Pool`.** The place of an object is free again; see the changelog of php-async for other resources. Evidence: `core/197`.
 - **`start()` threw instead of answering `false` when a bootloader failed quickly**: it depended on whether the pool had closed before it got its tasks. Needs the same fix in php-async. Evidence: `core/195`.
 
