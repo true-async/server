@@ -122,7 +122,7 @@ If you discover a security vulnerability, please report it privately via GitHub 
 | `ext-async` | latest `main` | core | provides the event loop and `udp_bind` API used by HTTP/3 |
 | OpenSSL | 3.0 (3.5 for HTTP/3) | TLS, HTTP/3 | HTTP/3 needs the QUIC TLS API that landed in OpenSSL 3.5 |
 | `libnghttp2` | 1.57 | HTTP/2 | floor enforced for rapid-reset mitigation (CVE-2023-44487) |
-| `libngtcp2` + `libngtcp2_crypto_ossl` | 1.22 | HTTP/3 | must be the OpenSSL crypto backend |
+| `libngtcp2` + `libngtcp2_crypto_ossl` | 1.22 (1.26+ recommended) | HTTP/3 | must be the OpenSSL crypto backend; before 1.26 a connection can stall after lost PATH_RESPONSE packets |
 | `libnghttp3` | 1.15 | HTTP/3 | |
 | `libuv` | bundled via TrueAsync | core | not linked directly by this extension |
 | [`llhttp`](https://github.com/nodejs/llhttp) | 9.3.0 | HTTP/1.1 | vendored under [`deps/llhttp/`](deps/llhttp/UPSTREAM.md) (MIT); same parser used by Node.js |

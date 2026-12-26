@@ -819,6 +819,13 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* H3CLIENT_LOSE_AFTER_MIGRATION=N — drop the first datagram that arrives
+     * after the N-th NAT rebind, as a lossy network would. 0/unset = off. */
+    const char *lose_env = getenv("H3CLIENT_LOSE_AFTER_MIGRATION");
+    const unsigned long lose_after = lose_env != NULL ? strtoul(lose_env, NULL, 10) : 0;
+    unsigned long migrations = 0;
+    bool lose_next = false;
+
     unsigned long completed = 0;
     bool sent = false;
     bool cancelled = false;
@@ -879,6 +886,7 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "h3client: rebind failed\n"); return 1;
                 }
                 if (!quiet) { fprintf(stderr, "MIGRATED\n"); }
+                lose_next = (++migrations == lose_after);
             }
 
             /* DCID-rotation point — migrate to a new local path so ngtcp2
@@ -938,6 +946,12 @@ int main(int argc, char **argv) {
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                 perror("recvfrom"); return 1;
+            }
+
+            if (lose_next) {
+                lose_next = false;
+                fprintf(stderr, "LOST len=%zd\n", r);
+                continue;
             }
 
             ngtcp2_path_storage ps = {0};
