@@ -178,6 +178,11 @@ code that such an error ends. `memory_limit`, the time limit and `E_USER_ERROR`
 release what the request holds. A compile error does not: the memory stays taken
 until the worker ends, and only a connection of a PDO pool goes back.
 
+PHP ends the process with exit code 137 when a thread takes more memory than its
+hard limit, by default twice `memory_limit`. `start()` sets the hard limit to 1 GB
+above `memory_limit`, so that a large allocation fails its request instead. The
+INI setting `memory_hard_limit_percent` overrides that.
+
 ---
 
 ## 3.5. The response body
