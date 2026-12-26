@@ -1060,7 +1060,12 @@ void http3_connection_free(http3_connection_t *conn)
                     (ngtcp2_conn *)conn->ngtcp2_conn, s->stream_id, NULL);
             }
 
-            http3_stream_release(s);
+            /* A stream that is closed has lost that ref already; the one that keeps
+             * it in the list belongs to a handler or a worker that still runs. */
+            if (!s->peer_closed) {
+                http3_stream_release(s);
+            }
+
             s = next;
         }
     }

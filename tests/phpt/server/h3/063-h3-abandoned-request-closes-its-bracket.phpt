@@ -22,7 +22,7 @@ h3_skipif(['openssl_cli' => true, 'aioquic' => true]);
  * that ran to completion left no trace at all.
  *
  * The counters are taken at stream creation now. The assertion is the pairing:
- * the gauge is back where it started and the request is counted once. */
+ * the gauge is back where it started and each of the two requests is counted once. */
 
 use TrueAsync\HttpServer;
 use TrueAsync\HttpServerConfig;
@@ -73,9 +73,10 @@ spawn(function () use ($port, $server) {
 
     echo $run('H3PROBE_ABANDON_MS=400'), "\n";
     delay(4000);            /* well past the 1.5 s the handler works for */
+    echo 'total=', $server->getStats()['totals']['total_requests'] ?? -1, "\n";
 
-    /* The connection stays open here, so the stream is released while the
-     * handler still holds it — the release used to drop the request zval
+    /* The stream ends first here, then the connection, and the handler last. So
+     * the stream is released while the handler still holds it — the release used to drop the request zval
      * without marking it gone, and the dispose then released it a second
      * time. On a debug build that aborts the process; on a release build it
      * is a write into a freed object bucket. */
@@ -93,6 +94,7 @@ $server->start();
 ?>
 --EXPECT--
 status=- bytes=- cl=- outcome=ABANDONED
+total=1
 status=- bytes=- cl=- outcome=STOP_SENDING
 active=0
-total=1
+total=2

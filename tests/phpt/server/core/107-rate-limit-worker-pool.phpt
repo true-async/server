@@ -72,9 +72,15 @@ function verdict(string $label, array $counts): int
     return 8 - $admitted;
 }
 
-/* Requests served and refused per worker since $before, both from getStats(). */
-function per_worker(HttpServer $server, array $before): array
+/* Requests served and refused per worker since $before, both from getStats().
+ * A worker counts a request after it has written the answer, so a client in
+ * another process may be ahead of it: wait until $total requests are counted. */
+function per_worker(HttpServer $server, array $before, int $total): array
 {
+    for ($i = 0; $i < 1000 && $server->getStats()['totals']['total_requests'] < $total; $i++) {
+        delay(10);
+    }
+
     $now = [];
 
     foreach ($server->getStats()['workers'] as $id => $slot) {
@@ -90,12 +96,12 @@ function per_worker(HttpServer $server, array $before): array
     return [$now, $delta];
 }
 
-/* Each worker that served the path admitted exactly one request: its own
- * bucket. A bucket shared by the workers admits one in all, so the second
+/* All eight requests are counted, and each worker that served the path admitted
+ * exactly one of them: its own bucket. A bucket shared by the workers admits one in all, so the second
  * worker to take traffic admits none. */
 function each_worker_admits_one(string $label, array $delta): void
 {
-    $ok = true;
+    $ok = array_sum(array_column($delta, 0)) === 8;
 
     foreach ($delta as [$served, $limited]) {
         if ($served === 0) {
@@ -110,12 +116,12 @@ function each_worker_admits_one(string $label, array $delta): void
 
 spawn(function () use ($server, $port) {
     delay(400);
-    [$before] = per_worker($server, []);
+    [$before] = per_worker($server, [], 0);
     $refused  = verdict('HTTP/1', eight($port, '/h1', '--http1.1'));
-    [$before, $delta] = per_worker($server, $before);
+    [$before, $delta] = per_worker($server, $before, 8);
     each_worker_admits_one('HTTP/1', $delta);
     $refused += verdict('HTTP/2', eight($port, '/h2', '--http2-prior-knowledge'));
-    [, $delta] = per_worker($server, $before);
+    [, $delta] = per_worker($server, $before, 16);
     each_worker_admits_one('HTTP/2', $delta);
 
     $totals = $server->getStats()['totals'];

@@ -97,12 +97,19 @@ spawn(function () use ($port, $server) {
 
     /* Drain the healthy peers of whatever the flood managed to deliver, so the
      * marker below cannot be confused with a leftover. The stalled ones stay
-     * untouched — still backed up, still subscribed. */
+     * untouched — still backed up, still subscribed. The other workers may still
+     * be delivering, so a peer is drained once nothing has come for a while. A
+     * stalled peer that slows them down makes that take long. */
+    $deadline = microtime(true) + 10;
+    $drained = true;
+
     foreach ($healthy as $fp) {
-        while (ws_read_pending($fp) !== '') {
-            // discard
+        while ($drained && ws_await($fp, 1000) !== '') {
+            $drained = microtime(true) < $deadline;
         }
     }
+
+    echo 'healthy peers drained in time: ', $drained ? 'yes' : 'no', "\n";
 
     ws_write($conns[0], 'marker');
     ws_await($conns[0], 10000);
@@ -126,5 +133,6 @@ $server->start();
 ?>
 --EXPECTF--
 publisher completed the burst: yes
+healthy peers drained in time: yes
 healthy peers still served past the stalled ones: 3/3
 stalled peers still connected: 4/4%A

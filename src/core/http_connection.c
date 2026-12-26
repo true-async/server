@@ -3419,6 +3419,12 @@ __thread bool http_bailout_caught = false;
 void http_handler_log_bailout(const char *proto, const void *coroutine,
                               const char *method, const char *uri)
 {
+    /* The end of a pool worker unwinds the handlers that have not run since. They
+     * did not fail: the error that ended the worker has been reported. */
+    if (http_server_pool_worker_ended() && ZEND_COROUTINE_IS_BAILOUT((const zend_coroutine_t *) coroutine)) {
+        return;
+    }
+
     const zend_string *last_err = PG(last_error_message);
     const zend_string *err_file = PG(last_error_file);
     const int err_line = PG(last_error_lineno);

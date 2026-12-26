@@ -110,6 +110,10 @@ function ws_read_frame($fp): ?array
         return null;
     }
 
+    /* The rest of the frame is on its way. Without waiting for it, what comes later
+     * would be read as the header of another frame. */
+    stream_set_blocking($fp, true);
+
     $opcode = ord($hdr[0]) & 0x0f;
     $len    = ord($hdr[1]) & 0x7f;
 

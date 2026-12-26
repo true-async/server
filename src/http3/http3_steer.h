@@ -49,4 +49,7 @@ bool http3_steer_encode(uint8_t *cid, int reactor_id);
  * caller validates the id against the live reactor count. */
 int http3_steer_decode(const uint8_t *cid, size_t cidlen);
 
+/* Free what the calls above keep per thread; the next call makes it again. */
+void http3_steer_thread_release(void);
+
 #endif /* HTTP3_STEER_H */
