@@ -100,6 +100,40 @@ $cases['a request that waits for the file'] = static function (): void {
     unlink($file);
 };
 
+/* What the broken files have declared goes from the middle of the tables, and opcache counts what a new file adds. */
+foreach (['' => false, ', opcache' => true] as $suffix => $is_opcache) {
+    $cases["good files between broken ones$suffix"] = static function () use ($is_opcache): void {
+        $is_opcache || ini_set('opcache.enable', 0);
+        $file = sys_get_temp_dir() . '/async_server_199_' . getmypid();
+        spl_autoload_register(static function (string $class): void {
+            str_starts_with($class, 'Parent') && eval("class $class { public function area(int \$scale): int { return 0; } }");
+        });
+        serve(static function () use ($file): void {
+            static $i = 0;
+            $i++;
+
+            if ($i % 2 === 0) {
+                write($file, "<?php function good$i() { return $i; } class Good$i {} return new Good$i;");
+                echo get_class(include $file) === "Good$i" && "good$i"() === $i ? '' : 'wrong ';
+                return;
+            }
+
+            write($file, "<?php function bad$i() {} class Side$i {} class Bad$i extends Parent$i { public function area(string \$scale): int { return 4; } }");
+            include $file;
+        }, static function (int $port): void {
+            $answers = [];
+
+            for ($i = 0; $i < 300; $i++) {
+                $status = get($port, '/fail');
+                $answers[$status] = ($answers[$status] ?? 0) + 1;
+            }
+
+            echo json_encode($answers), ', ';
+        });
+        unlink($file);
+    };
+}
+
 run_cases($cases);
 ?>
 --EXPECT--
@@ -122,3 +156,5 @@ an autoloader, syntax error, opcache: 501 501 501, repaired 4 200 4 200, start()
 an autoloader, incompatible method: 500 500 500, repaired 4 200 4 200, start() has returned, the script has ended; exit status 0, survived
 an autoloader, incompatible method, opcache: 500 500 500, repaired 4 200 4 200, start() has returned, the script has ended; exit status 0, survived
 a request that waits for the file: 500 500 200, start() has returned, the script has ended; exit status 0, survived
+good files between broken ones: {"500":150,"200":150}, start() has returned, the script has ended; exit status 0, survived
+good files between broken ones, opcache: {"500":150,"200":150}, start() has returned, the script has ended; exit status 0, survived
