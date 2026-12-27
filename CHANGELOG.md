@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-27
+
 ### Fixed
 
 - **On Windows a TLS connection to a client that had stopped reading could stay past the write timeout, until the client left.** The send that waits is cancelled now. Evidence: `tls/025`.
