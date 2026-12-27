@@ -296,6 +296,9 @@ struct _http_connection_t {
      * cycle that the old "stop multishot before dispatch, re-arm in dispose"
      * pattern produced. */
     unsigned                 request_in_flight : 1;
+    /* Plaintext HTTP/1: the client had sent the current request, or a part of it, before it got the
+     * answer to the one before. */
+    unsigned                 request_pipelined : 1;
     /* Set by http_connection_retire when the server stops: the connection
      * finishes what it is doing and starts no further request. Per connection
      * rather than read off the server, which runs again after a restart while

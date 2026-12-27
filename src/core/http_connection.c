@@ -2918,8 +2918,9 @@ void http_connection_cancel_handler_for_parse_error(http_connection_t *conn)
  * stops short can never be read to its end, so its stream is errored even when
  * the handler is left running.
  *
- * A FIN after a complete request with more requests buffered behind it is a
- * half-close: that peer still reads, and the chain is answered. A handler past
+ * A FIN after a complete request with more requests buffered behind it, or
+ * after the last request of such a chain, is a half-close: that peer still
+ * reads, and the chain is answered. A handler past
  * end() is not cancelled either: the client has its answer. Any other FIN
  * counts as a disconnect, as nginx and Go count it, and the connection takes
  * its output as lost (write_failed). setIgnoreUserAbort(true) leaves every
@@ -2953,7 +2954,7 @@ void http_connection_cancel_handler_for_peer_gone(http_connection_t *conn,
         return;
     }
 
-    if (!reset && request_complete && conn->read_buffer_len > 0) {
+    if (!reset && request_complete && (conn->read_buffer_len > 0 || conn->request_pipelined)) {
         return;
     }
 
@@ -4053,6 +4054,7 @@ void http_request_finalize(http_connection_t *conn, http1_request_ctx_t *ctx,
      * that chunk's data — the very desynchronisation withholding the
      * terminator exists to prevent. */
     conn->request_in_flight = false;
+    conn->request_pipelined = conn->read_buffer_len > 0;
 
     /* Nor on a retired connection: a pipelined request would only be refused,
      * and should_continue is false because retiring cleared keep_alive. */
