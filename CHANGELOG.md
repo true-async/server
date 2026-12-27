@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-27
+
 ### Fixed
 
 - **A client that pipelined requests and then shut its write half could get "connection closed by peer" instead of the answer to the last one**, if the server noticed the half-close only while it handled that request. The whole chain is answered. Evidence: `h1/090`.
