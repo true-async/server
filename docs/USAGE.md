@@ -175,17 +175,17 @@ the server:
 
 The other requests go on, also those that waited for something the failed one was
 doing, and the exit status of the script stays. No `finally` block runs in the
-code that such an error ends. These four errors release what the request holds; of
-a compile error what the compiler had made of the file remains, up to 15 times its
-size. Any other fatal error, of an extension for example, does not: the memory
-stays taken until the worker ends, and only a connection of a PDO pool goes back.
+code that such an error ends. These four errors release what the request holds. Any
+other fatal error, of an extension for example, does not: the memory stays taken
+until the worker ends, and only a connection of a PDO pool goes back.
 
 A file that does not compile, or that a fatal error cuts off, is not included, by
 `include_once` neither: every request that needs it gets an error. So does every
-request that declares a class with a fatal error. After the repair call
-`HttpServer::reload()` or restart the script: what a file has declared before the
-error stays, and to declare it again is a fatal error. A file with nothing but the
-class works at once.
+request that declares a class with a fatal error. A file that did not compile has
+declared nothing and works as soon as it is repaired, and so does a file with
+nothing but the class. One that a fatal error cut off while it ran needs
+`HttpServer::reload()` or a restart of the script: what it had declared stays, and
+to declare it again is a fatal error.
 
 `set_time_limit()` in a handler limits that request, waiting included. A thread
 has one timer, so the last call counts, and the limit ends with its request.
