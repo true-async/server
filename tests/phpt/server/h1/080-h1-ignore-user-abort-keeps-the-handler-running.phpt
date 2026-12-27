@@ -26,10 +26,12 @@ $config = (new HttpServerConfig())
     ->setWriteTimeout(30);
 var_dump($config->getIgnoreUserAbort());
 $server = new HttpServer($config);
+$is_asleep = false;
 
-$server->addHttpHandler(function ($req, $res) use ($server) {
+$server->addHttpHandler(function ($req, $res) use ($server, &$is_asleep) {
     try {
         $res->write("first\n");
+        $is_asleep = true;
         delay(500);
         echo "slept through\n";
         $res->write("second\n");
@@ -41,12 +43,18 @@ $server->addHttpHandler(function ($req, $res) use ($server) {
     }
 });
 
-$client = spawn(function () use ($port) {
+$client = spawn(function () use ($port, &$is_asleep) {
     delay(30);
     $sock = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
     socket_connect($sock, '127.0.0.1', $port);
     socket_write($sock, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
     socket_read($sock, 4096);
+
+    /* The first bytes can arrive before the write that sends them has returned. */
+    while (!$is_asleep) {
+        delay(1);
+    }
+
     socket_set_option($sock, SOL_SOCKET, SO_LINGER, ['l_onoff' => 1, 'l_linger' => 0]);
     socket_close($sock);
 });
